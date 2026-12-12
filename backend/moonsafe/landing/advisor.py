@@ -22,6 +22,7 @@ from typing import Any, Callable, Mapping, Sequence
 from ..dotenv import read_project_dotenv
 
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_LANDING_ADVISOR_TIMEOUT_S = 60.0
 _GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 DEFAULT_ADAPTION_MODEL = "deepseek-v4-flash"
 DEFAULT_ADAPTION_VISION_MODEL = "gemma-4-26b-a4b-it"
@@ -738,7 +739,7 @@ class GeminiLandingClient:
         *,
         api_key: str | None = None,
         model: str | None = None,
-        timeout_s: float = 15.0,
+        timeout_s: float = DEFAULT_LANDING_ADVISOR_TIMEOUT_S,
         transport: TransportFn | None = None,
     ) -> None:
         self._explicit_key = api_key
@@ -903,7 +904,7 @@ class AdaptionThresholdClient:
         api_key: str | None = None,
         model: str | None = None,
         vision_model: str | None = None,
-        timeout_s: float = 25.0,
+        timeout_s: float = DEFAULT_LANDING_ADVISOR_TIMEOUT_S,
         transport: TransportFn | None = None,
     ) -> None:
         self._explicit_key = api_key
@@ -1193,7 +1194,7 @@ def analyze_joint_landing_zones(
     gemini_client: GeminiLandingClient | None = None,
     gemini_api_key: str | None = None,
     gemini_model: str | None = None,
-    timeout_s: float = 15.0,
+    timeout_s: float = DEFAULT_LANDING_ADVISOR_TIMEOUT_S,
 ) -> dict[str, Any]:
     """Run two-stage ML spatial candidate screening + Gemini visual inspection + consensus."""
     ml_analysis = extract_ml_landing_candidates(

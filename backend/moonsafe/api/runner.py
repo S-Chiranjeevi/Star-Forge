@@ -12,7 +12,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as Futur
 from pathlib import Path
 from typing import Any, Mapping
 
-GEMINI_JOB_TIMEOUT_S = 4.0
+GEMINI_JOB_TIMEOUT_S = 60.0
 DEFAULT_FAST_GEMINI_MODEL = "gemini-2.5-flash-lite"
 
 from moonsafe.geo import GeoConfig
