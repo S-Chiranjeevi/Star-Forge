@@ -721,6 +721,12 @@ export function TacticalDrawer({
               </select>
             </label>
 
+            {jobError && (
+              <div className="p-2.5 lg:p-2 rounded-lg bg-[#4c1c20]/90 border border-[#d83933]/60 text-xs lg:text-[11px] leading-snug text-[#ffb4af]">
+                {jobError}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3 lg:gap-2 pt-1">
               <button
                 type="button"

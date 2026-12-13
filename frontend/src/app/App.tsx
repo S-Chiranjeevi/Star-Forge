@@ -831,6 +831,11 @@ export function App() {
     setIsStartingJob(true);
     setJobError(null);
     setResults(null);
+    setOverrideGrid(null);
+    setLandingAdviceOverride(null);
+    setSelectedFeature(null);
+    setSelectedLandingZoneId(null);
+    setFocusedLandingZone(null);
     try {
       const created = await startProcessingJob({
         image_id: selectedImage.image_id,
@@ -999,7 +1004,13 @@ export function App() {
       ]);
       setSelectedImageId(resp.image_id);
       setActiveJob(null);
+      setJobError(null);
       setResults(null);
+      setOverrideGrid(null);
+      setLandingAdviceOverride(null);
+      setSelectedFeature(null);
+      setSelectedLandingZoneId(null);
+      setFocusedLandingZone(null);
       setPendingFile(null);
       setPendingManifest(null);
     } catch (err) {
