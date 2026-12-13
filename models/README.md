@@ -40,8 +40,8 @@ for API screening (`screening_only: true`).
 
 - **Dataset:** Roboflow Universe `moondetectionproject/moon-crater-boulder-detection-qyfvu` (v1, MIT license, `nc=1`, `names=['0']` -> `boulder`).
 - **Role:** General crater + boulder detection on Roboflow-style orbiter imagery. **Model A (`moonsafe-yolov8n-lunar-100pct-v2.pt`) remains the default** for LRO NAC boulder-only hazard mapping.
-- **Test Evaluation (Roboflow `test` split, 369 images, 25,806 boxes, `imgsz=640`):**
-  - `mAP@0.5`: `0.6985`
-  - `mAP@0.5:0.95`: `0.4131`
-  - `Precision`: `0.6817`
-  - `Recall`: `0.6352`
+- **Test Evaluation (Roboflow `test` split, 369 images, 25,806 boxes, `imgsz=640`, 15 epochs):**
+  - `mAP@0.5`: `0.8271`
+  - `mAP@0.5:0.95`: `0.5530`
+  - `Precision`: `0.7994`
+  - `Recall`: `0.7286`

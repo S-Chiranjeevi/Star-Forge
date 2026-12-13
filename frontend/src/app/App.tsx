@@ -1073,6 +1073,11 @@ export function App() {
     setIsStartingJob(true);
     setJobError(null);
     setResults(null);
+    setOverrideGrid(null);
+    setLandingAdviceOverride(null);
+    setSelectedFeature(null);
+    setSelectedLandingZoneId(null);
+    setFocusedLandingZone(null);
     try {
       let targetImage: ImageMetadata;
       let targetPreviewUrl: string | undefined;
@@ -1316,7 +1321,13 @@ export function App() {
       ]);
       setSelectedImageId(resp.image_id);
       setActiveJob(null);
+      setJobError(null);
       setResults(null);
+      setOverrideGrid(null);
+      setLandingAdviceOverride(null);
+      setSelectedFeature(null);
+      setSelectedLandingZoneId(null);
+      setFocusedLandingZone(null);
       setPendingFile(null);
       setPendingManifest(null);
       return { metadata: resp.metadata, previewUrl: blobUrl };
