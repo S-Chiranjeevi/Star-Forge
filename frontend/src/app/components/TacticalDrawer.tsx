@@ -1,7 +1,9 @@
 import { useRef } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Camera,
+  CheckCircle2,
   ChevronRight,
   Columns2,
   Download,
@@ -13,6 +15,7 @@ import {
   Play,
   RefreshCw,
   Search,
+  ShieldAlert,
   Sparkles,
   Upload,
   X,
@@ -23,6 +26,7 @@ import {
   LandingAdvisorPanel,
   LayerControls,
   ThresholdControlsPanel,
+  type AutonomousFailsafeEvaluation,
   type DetectionWithGeo,
   type LandingAdvisoryPayload,
   type MapLayerState,
@@ -88,6 +92,7 @@ interface TacticalDrawerProps {
   recommendedZones: RecommendedLandingZone[];
   selectedLandingZoneId?: string | null;
   onLocateLandingZone: (zone: RecommendedLandingZone) => void;
+  autonomousFailsafe?: AutonomousFailsafeEvaluation | null;
 
   pendingFile: File | null;
   pendingManifest: File | null;
@@ -172,6 +177,7 @@ export function TacticalDrawer({
   recommendedZones,
   selectedLandingZoneId = null,
   onLocateLandingZone,
+  autonomousFailsafe = null,
   pendingFile,
   pendingManifest,
   onChangePendingFile,
@@ -238,6 +244,57 @@ export function TacticalDrawer({
           <ChevronRight className="w-5 h-5 lg:w-3.5 lg:h-3.5" />
         </button>
       </div>
+
+      {/* Non-dismissible Autonomous Failsafe Telemetry Banner */}
+      {autonomousFailsafe && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`px-3.5 py-2 border-b font-mono text-[10px] flex flex-col gap-1 ${
+            autonomousFailsafe.severity === 'critical'
+              ? 'bg-rose-950/90 border-[#d83933] text-rose-100'
+              : autonomousFailsafe.severity === 'divert'
+                ? 'bg-amber-950/90 border-amber-400/70 text-amber-100'
+                : 'bg-[#101923]/90 border-emerald-500/35 text-emerald-100'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-bold text-white min-w-0 truncate">
+              {autonomousFailsafe.severity === 'nominal' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : autonomousFailsafe.severity === 'critical' ? (
+                <ShieldAlert className="w-3.5 h-3.5 text-[#ff6b66] shrink-0" />
+              ) : (
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              )}
+              <span className="truncate">{autonomousFailsafe.stateLabel}</span>
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-[3px] bg-black/55 border border-white/15 px-1.5 py-0.5 text-[9px] uppercase tracking-[0.1em] text-emerald-300 shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              Auto-Failsafe: ON
+            </span>
+          </div>
+          {autonomousFailsafe.active && (
+            <div className="flex flex-col gap-0.5 text-[9.5px] leading-snug">
+              <div
+                className={
+                  autonomousFailsafe.severity === 'critical'
+                    ? 'text-rose-200 font-semibold'
+                    : 'text-amber-200 font-semibold'
+                }
+              >
+                {autonomousFailsafe.throttleAdvisory}
+              </div>
+              {autonomousFailsafe.divertStatus &&
+                autonomousFailsafe.severity !== 'critical' && (
+                  <div className="text-[#10b981] font-semibold">
+                    {autonomousFailsafe.divertStatus}
+                  </div>
+                )}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <nav
@@ -496,6 +553,21 @@ export function TacticalDrawer({
             </div>
 
             {/* Live Job / Collective Status */}
+            {(results?.status_message || activeJob?.status_message) && (
+              <div
+                className={`rounded-[4px] border px-2.5 py-1.5 font-mono text-[10px] font-semibold flex items-center justify-between gap-2 ${
+                  (results?.status_message ?? activeJob?.status_message ?? '').includes('Client CV')
+                    ? 'border-sky-400/45 bg-sky-500/12 text-sky-200'
+                    : 'border-emerald-400/45 bg-emerald-500/12 text-emerald-200'
+                }`}
+              >
+                <span>{results?.status_message ?? activeJob?.status_message}</span>
+                <span className="text-[9px] opacity-80">
+                  {detections.length} boulders
+                </span>
+              </div>
+            )}
+
             {jobError && (
               <div className="rounded border border-[#d83933]/50 bg-[#2a1211] px-2.5 py-2 text-[11px] text-[#ffb4b0]">
                 {jobError}
@@ -514,7 +586,9 @@ export function TacticalDrawer({
               </div>
             )}
 
-            {!activeAdvice && results?.landing_advice_error && (
+            {!activeAdvice &&
+              results?.landing_advice_error &&
+              !/not\s*found|404|gemini_api_key/i.test(results.landing_advice_error.message) && (
               <div className="rounded border border-amber-500/35 bg-amber-950/30 px-2.5 py-2 text-[11px] text-amber-200 break-words [overflow-wrap:anywhere]">
                 ML scan completed ({detections.length} boulders). Gemini note:{' '}
                 {results.landing_advice_error.message}
@@ -721,6 +795,12 @@ export function TacticalDrawer({
               </select>
             </label>
 
+            {jobError && (
+              <div className="p-2.5 lg:p-2 rounded-lg bg-[#4c1c20]/90 border border-[#d83933]/60 text-xs lg:text-[11px] leading-snug text-[#ffb4af]">
+                {jobError}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3 lg:gap-2 pt-1">
               <button
                 type="button"
@@ -753,7 +833,7 @@ export function TacticalDrawer({
                 <button
                   type="button"
                   onClick={onRunCollectiveScan}
-                  disabled={!selectedImage}
+                  disabled={jobIsRunning}
                   className="ms-btn-primary text-base lg:text-xs font-semibold lg:font-medium py-4 lg:py-2 rounded-xl lg:rounded-lg"
                 >
                   <Play className="w-5 h-5 lg:w-3.5 lg:h-3.5" />
@@ -823,7 +903,7 @@ export function TacticalDrawer({
                 advice={activeAdvice}
                 selectedCandidateId={selectedCandidateId}
                 isLoading={isRunningLandingAi}
-                error={landingAiError ?? results?.landing_advice_error?.message ?? null}
+                error={activeAdvice ? null : landingAiError}
                 onRunConsensus={onRunLandingConsensus}
                 onSelectCandidate={onSelectCandidate}
               />

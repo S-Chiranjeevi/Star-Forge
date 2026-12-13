@@ -9,11 +9,13 @@ from ml.detector.inference import (
     _adaptive_tile_size,
     detect_boulders as _run_yolo,
     resolve_calibrated_confidence_threshold,
+    select_weights_for_image,
     warmup_model as _warmup_yolo,
 )
 
 
 MODEL_VERSION = "yolov8n-lunar-boulder-100pct-v2"
+ROBOFLOW_MODEL_VERSION = "yolov8n-roboflow-crater-boulder"
 
 
 def warmup_detector(weights_path: str | Path | None = None) -> bool:
@@ -36,8 +38,13 @@ def detect_boulders(
             "Set MOONSAFE_WEIGHTS_PATH to the deployed lunar boulder checkpoint."
         )
 
+    selected_weights = select_weights_for_image(image_metadata)
     config_options = dict(options or {})
-    config_options.setdefault("model_version", MODEL_VERSION)
+    if selected_weights is not None:
+        weights_path = selected_weights
+        config_options.setdefault("model_version", ROBOFLOW_MODEL_VERSION)
+    else:
+        config_options.setdefault("model_version", MODEL_VERSION)
     config_options.setdefault("slicing_backend", "builtin")
     config_options.setdefault("device", "cpu")
     config_options.setdefault("max_inference_dim", 1536)

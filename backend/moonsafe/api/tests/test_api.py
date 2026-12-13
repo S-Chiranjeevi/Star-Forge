@@ -556,6 +556,7 @@ class MoonSafeAPITests(unittest.TestCase):
                 headers={"X-Gemini-Api-Key": "header-scan-secret"},
                 json={
                     "image_id": "img_unified",
+                    "include_landing_advice": True,
                     "landing_options": {"ml_weight": 0.6, "pad_diameter": 25.0, "unit": "m"},
                 },
             )
@@ -586,7 +587,10 @@ class MoonSafeAPITests(unittest.TestCase):
                 )
                 imgs = client.get("/api/images").json()["images"]
                 img_id = imgs[0]["image_id"]
-                job_id = client.post("/api/jobs", json={"image_id": img_id}).json()["job_id"]
+                job_id = client.post(
+                    "/api/jobs",
+                    json={"image_id": img_id, "include_landing_advice": True},
+                ).json()["job_id"]
                 status = _poll_until_done(client, job_id)
                 self.assertEqual(status["status"], "completed")
                 self.assertIsNotNone(status["landing_advice_error"])

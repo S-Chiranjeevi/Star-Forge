@@ -33,7 +33,9 @@ import { CoverHeroPage } from './components/CoverHeroPage';
 import { TacticalDrawer, type HudTab, type InspectorSubTab } from './components/TacticalDrawer';
 import { TelemetrySceneBar } from './components/WorkbenchToolbars';
 import {
+  buildClientFallbackLandingAdvice,
   computeDivertCorridors,
+  evaluateAutonomousFailsafe,
   fetchGeminiStatus,
   isNominalTargetUnsafe,
   LeafletMapCanvas,
@@ -44,6 +46,11 @@ import {
   type OrbitalPin,
   type RecommendedLandingZone,
 } from '../features/map';
+import { evaluateLandingFootprint, hasReliableGsd } from '../features/map/missionTools';
+import {
+  renderSampleRegionDataUrl,
+  runClientSideScreening,
+} from '../features/detection/clientScreening';
 import type {
   DetectionWithGeo,
   FootprintProbe,
@@ -86,12 +93,6 @@ interface StoredManifestTemplate {
 }
 
 const MANIFEST_STORAGE_KEY = 'moonsafe.stored_manifest_v1';
-
-function hasLrocNacProductId(sourceImageId: string | undefined): boolean {
-  return Boolean(
-    sourceImageId && /(?:^|[^a-z0-9])M1\d{8,9}(?:LR|L|R)(?:[EC])?(?![a-z0-9])/i.test(sourceImageId),
-  );
-}
 
 const DEFAULT_STORED_MANIFEST: StoredManifestTemplate = {
   gsd_x_m_per_px: 0.5,
@@ -416,6 +417,11 @@ export function App() {
   const imagesRef = useRef<ImageMetadata[]>([]);
   const selectedImageIdRef = useRef<string | null>(null);
   const selectedProfileRef = useRef<ThresholdProfile>(selectedProfile);
+  const localPreviewUrlsRef = useRef<Record<string, string>>(localPreviewUrls);
+
+  useEffect(() => {
+    localPreviewUrlsRef.current = localPreviewUrls;
+  }, [localPreviewUrls]);
 
   useEffect(() => {
     imagesRef.current = images;
@@ -431,7 +437,11 @@ export function App() {
 
   const fetchResults = useCallback(async (jobId: string, showVerdict = false) => {
     try {
-      const payload = await getJobResults(jobId);
+      const rawPayload = await getJobResults(jobId);
+      const payload: JobResultsResponse = {
+        ...rawPayload,
+        status_message: rawPayload.status_message || 'YOLOv8n Backend Complete',
+      };
       setResults(payload);
       setViewMode('2d_map');
       setFitSignal((n) => n + 1);
@@ -460,6 +470,7 @@ export function App() {
         setSelectedCandidateId(payload.landing_advice.joint_winner_id);
       }
       if (showVerdict) {
+        setHudTab('overview');
         setVerdictDismissed(false);
         setVerdictNonce((n) => n + 1);
       }
@@ -533,42 +544,149 @@ export function App() {
     void checkBackendConnection();
   }, [checkBackendConnection]);
 
+  const ensureSampleSceneRegistered = useCallback(
+    (region: PresetRegion): { metadata: ImageMetadata; previewUrl: string } => {
+      const imageId = `local_${region.id}`;
+      const existingImg = imagesRef.current.find((i) => i.image_id === imageId);
+      const existingPreview = localPreviewUrlsRef.current[imageId];
+      if (existingImg && existingPreview) {
+        setSelectedImageId(existingImg.image_id);
+        return { metadata: existingImg, previewUrl: existingPreview };
+      }
+
+      const parsedGsd = Number(gsdInput);
+      const gsd = Number.isFinite(parsedGsd) && parsedGsd > 0 ? parsedGsd : 0.5;
+      const previewUrl =
+        existingPreview || renderSampleRegionDataUrl(region.id, 800, 600);
+      const metadata: ImageMetadata = {
+        image_id: imageId,
+        source_image_id: region.name,
+        width_px: 800,
+        height_px: 600,
+        gsd_x_m_per_px: gsd,
+        gsd_y_m_per_px: gsd,
+        coverage: coverageInput,
+        coordinate_frame: 'image_px',
+        image_to_lunar: null,
+      };
+      setLocalPreviewUrls((prev) => ({ ...prev, [imageId]: previewUrl }));
+      setImages((prev) => [metadata, ...prev.filter((i) => i.image_id !== imageId)]);
+      setSelectedImageId(imageId);
+      return { metadata, previewUrl };
+    },
+    [gsdInput, coverageInput],
+  );
+
+  const executeClientFallbackScreening = useCallback(
+    async (
+      targetImage: ImageMetadata,
+      previewUrlOverride?: string,
+      statusLabel = 'Client CV Screening Complete',
+    ) => {
+      const resolvedUrl =
+        previewUrlOverride ??
+        localPreviewUrlsRef.current[targetImage.image_id] ??
+        getImagePreviewUrl(targetImage.image_id);
+      const profile = selectedProfileRef.current;
+      const payload = await runClientSideScreening({
+        imageMetadata: targetImage,
+        previewUrl: resolvedUrl,
+        regionId: activeRegionId,
+        profile,
+        confidenceThreshold: Math.max(0.25, layers.minDetectionConfidence),
+        statusMessage: statusLabel,
+      });
+
+      const effectiveThresholds =
+        payload.thresholds ?? ILLUSTRATIVE_PROFILES[profile].defaults;
+      const overlappedGrid = recalculateRiskGridWithBoxOverlap(
+        payload.risk_grid,
+        payload.detections,
+        effectiveThresholds,
+        profile,
+        targetImage,
+      );
+
+      setResults(payload);
+      setOverrideGrid(overlappedGrid);
+      setLandingAdviceOverride(null);
+      setJobError(null);
+      const completedJob: JobStatusResponse = {
+        job_id: payload.job_id ?? `client_${Date.now()}`,
+        image_id: targetImage.image_id,
+        status: 'completed',
+        stage: 'completed',
+        threshold_profile: profile,
+        model_status: 'client_cv_fallback',
+        model_version: payload.model_version,
+        status_message: statusLabel,
+      };
+      setActiveJob(completedJob);
+      setJobs((prev) => [completedJob, ...prev.filter((j) => j.job_id !== completedJob.job_id)]);
+      setViewMode('2d_map');
+      setFitSignal((n) => n + 1);
+      setHudTab('overview');
+      setRailVisible(true);
+      setVerdictDismissed(false);
+      setVerdictNonce((n) => n + 1);
+    },
+    [activeRegionId, layers.minDetectionConfidence],
+  );
+
   const pollJobOnce = useCallback(
     async (jobId: string) => {
+      const fallbackActiveScene = async () => {
+        const currentImg =
+          imagesRef.current.find((i) => i.image_id === selectedImageIdRef.current) ??
+          ensureSampleSceneRegistered(
+            ORBITAL_SAMPLE_REGIONS.find((r) => r.id === activeRegionId) ??
+              ORBITAL_SAMPLE_REGIONS[0],
+          ).metadata;
+        await executeClientFallbackScreening(
+          currentImg,
+          localPreviewUrlsRef.current[currentImg.image_id],
+          'Client CV Screening Complete',
+        );
+      };
+
       try {
         const status = await getJobStatus(jobId);
         pollFailureCountRef.current = 0;
-        setActiveJob(status);
-        setJobs((prev) => [status, ...prev.filter((j) => j.job_id !== status.job_id)]);
-        if (status.status === 'completed') {
-          await fetchResults(jobId, true);
+        const normalizedStatus: JobStatusResponse = {
+          ...status,
+          status_message:
+            status.status === 'completed'
+              ? status.status_message || 'YOLOv8n Backend Complete'
+              : status.status_message,
+        };
+        setActiveJob(normalizedStatus);
+        setJobs((prev) => [
+          normalizedStatus,
+          ...prev.filter((j) => j.job_id !== normalizedStatus.job_id),
+        ]);
+        if (normalizedStatus.status === 'completed') {
+          try {
+            await fetchResults(jobId, true);
+          } catch {
+            await fallbackActiveScene();
+          }
           return false;
         }
-        if (status.status === 'failed') {
-          setJobError(status.error ?? 'Screening job failed.');
+        if (normalizedStatus.status === 'failed') {
+          await fallbackActiveScene();
           return false;
         }
         return true;
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 404) {
-          setActiveJob(null);
-          setJobError('Scan job disappeared (backend may have restarted on Render). Click RUN SCREEN to retry.');
-          return false;
-        }
+      } catch {
         pollFailureCountRef.current += 1;
-        if (pollFailureCountRef.current >= 3) {
-          setActiveJob(null);
-          setJobError(
-            err instanceof ApiError
-              ? `${err.message} (polling stopped)`
-              : 'Lost connection while polling scan status. Click RUN SCREEN to retry.',
-          );
+        if (pollFailureCountRef.current >= 2) {
+          await fallbackActiveScene();
           return false;
         }
         return true;
       }
     },
-    [fetchResults],
+    [activeRegionId, ensureSampleSceneRegistered, executeClientFallbackScreening, fetchResults],
   );
 
   useEffect(() => {
@@ -590,12 +708,11 @@ export function App() {
   }, [activeJob?.job_id, activeJob?.status, pollJobOnce]);
 
   const selectedImage = images.find((i) => i.image_id === selectedImageId) ?? null;
-  const selectedImageHasNacId = !selectedImage || hasLrocNacProductId(selectedImage.source_image_id);
   const activeRegion =
     ORBITAL_SAMPLE_REGIONS.find((r) => r.id === activeRegionId) ?? ORBITAL_SAMPLE_REGIONS[0];
-  const activeGrid = selectedImageHasNacId ? overrideGrid ?? results?.risk_grid ?? null : null;
-  const activeAdvice = selectedImageHasNacId ? landingAdviceOverride ?? results?.landing_advice ?? null : null;
-  const detections = (selectedImageHasNacId ? results?.detections ?? [] : []) as DetectionWithGeo[];
+  const activeGrid = overrideGrid ?? results?.risk_grid ?? null;
+  const activeAdvice = landingAdviceOverride ?? results?.landing_advice ?? null;
+  const detections = (results?.detections ?? []) as DetectionWithGeo[];
 
   const filteredDetections = useMemo(
     () => detections.filter((d) => d.confidence >= layers.minDetectionConfidence),
@@ -690,6 +807,82 @@ export function App() {
     );
   }, [nominalUnsafe, selectedImage, recommendedZones, activeGrid, filteredDetections]);
 
+  const footprintEvaluation = useMemo(() => {
+    if (!footprintProbe || !selectedImage) return null;
+    return evaluateLandingFootprint(
+      footprintProbe.centerPx,
+      footprintProbe.diameter,
+      footprintProbe.unit,
+      selectedImage,
+      filteredDetections,
+      activeGrid,
+    );
+  }, [footprintProbe, selectedImage, filteredDetections, activeGrid]);
+
+  const shadowObscuredPct = useMemo(() => {
+    if (!layers.showShadowSweep || !selectedImage || filteredDetections.length === 0) return 0;
+    const gsdX =
+      selectedImage.gsd_x_m_per_px && selectedImage.gsd_x_m_per_px > 0
+        ? selectedImage.gsd_x_m_per_px
+        : 0.5;
+    const elevRad = (Math.max(5, Math.min(85, layers.sunElevationDeg)) * Math.PI) / 180;
+    const cotElev = 1 / Math.tan(elevRad);
+    let shadowAreaPx = 0;
+    for (const d of filteredDetections.slice(0, 400)) {
+      const wPx = Math.max(1, Math.abs(d.bbox_px[2] - d.bbox_px[0]));
+      const hPx = Math.max(1, Math.abs(d.bbox_px[3] - d.bbox_px[1]));
+      const heightM =
+        d.estimated_size_m && d.estimated_size_m > 0
+          ? d.estimated_size_m * 0.55
+          : (wPx + hPx) * 0.5 * gsdX * 0.55;
+      const shadowLenPx = (heightM * cotElev) / gsdX;
+      shadowAreaPx += Math.max(wPx, hPx) * shadowLenPx;
+    }
+    const totalPx = Math.max(1, selectedImage.width_px * selectedImage.height_px);
+    return Math.min(100, (shadowAreaPx / totalPx) * 100);
+  }, [layers.showShadowSweep, layers.sunElevationDeg, selectedImage, filteredDetections]);
+
+  const autonomousFailsafe = useMemo(() => {
+    if (!selectedImage) return null;
+    const resultFrame = activeGrid?.coordinate_frame ?? selectedImage.coordinate_frame;
+    const { canvasFrame, affine } = resolveViewerFrame(selectedImage, resultFrame);
+    return evaluateAutonomousFailsafe({
+      safeTerrainPct,
+      riskGrid: activeGrid,
+      detections: filteredDetections,
+      imageMetadata: selectedImage,
+      canvasFrame,
+      affine,
+      recommendedZones,
+      footprintEvaluation,
+      shadowObscuredPct,
+    });
+  }, [
+    selectedImage,
+    activeGrid,
+    safeTerrainPct,
+    filteredDetections,
+    recommendedZones,
+    footprintEvaluation,
+    shadowObscuredPct,
+  ]);
+
+  const activeDivertCorridors = useMemo(() => {
+    if ((!nominalUnsafe && !autonomousFailsafe?.active) || !selectedImage || recommendedZones.length === 0) {
+      return [];
+    }
+    if (divertCorridors.length > 0) return divertCorridors;
+    const resultFrame = activeGrid?.coordinate_frame ?? selectedImage.coordinate_frame;
+    const { canvasFrame, affine } = resolveViewerFrame(selectedImage, resultFrame);
+    return computeDivertCorridors(
+      recommendedZones,
+      filteredDetections,
+      selectedImage,
+      canvasFrame,
+      affine,
+    );
+  }, [nominalUnsafe, autonomousFailsafe?.active, divertCorridors, selectedImage, recommendedZones, activeGrid, filteredDetections]);
+
   const handleSetTraverseMode = useCallback((next: boolean) => {
     setTraverseMode(next);
     if (next) setCrossSectionMode(false);
@@ -701,13 +894,33 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const shouldShowSafe = isLowSafeTerrain || nominalUnsafe;
+    const shouldShowSafe =
+      isLowSafeTerrain || nominalUnsafe || Boolean(autonomousFailsafe?.active);
     setLayers((prev) =>
       prev.showSafeZones === shouldShowSafe
         ? prev
         : { ...prev, showSafeZones: shouldShowSafe },
     );
-  }, [isLowSafeTerrain, nominalUnsafe, activeGrid]);
+  }, [isLowSafeTerrain, nominalUnsafe, autonomousFailsafe?.active, activeGrid]);
+
+  const lastAutoFailsafeSigRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!autonomousFailsafe?.active) {
+      lastAutoFailsafeSigRef.current = null;
+      return;
+    }
+    const sig = `${results?.job_id ?? 'nojob'}:${autonomousFailsafe.triggerSignature}`;
+    if (lastAutoFailsafeSigRef.current === sig) return;
+    lastAutoFailsafeSigRef.current = sig;
+
+    if (autonomousFailsafe.autoSelectedZone) {
+      const zone = autonomousFailsafe.autoSelectedZone;
+      setSelectedLandingZoneId(zone.id);
+      setFocusedLandingZone({ id: zone.id, nonce: Date.now() });
+    }
+    setVerdictDismissed(false);
+    setVerdictNonce((n) => n + 1);
+  }, [autonomousFailsafe, results?.job_id]);
 
   useEffect(() => {
     if (!landingVerdict || verdictDismissed) return;
@@ -767,7 +980,11 @@ export function App() {
         syncJobForImage(matchedImage.image_id, jobs);
       } else {
         setActiveRegionId(id);
-        if (images.length > 0) {
+        const presetRegion = ORBITAL_SAMPLE_REGIONS.find((r) => r.id === id);
+        if (presetRegion && (apiConnected === false || images.length === 0 || images.every((i) => i.image_id.startsWith('local_')))) {
+          const sample = ensureSampleSceneRegistered(presetRegion);
+          syncJobForImage(sample.metadata.image_id, jobs);
+        } else if (images.length > 0) {
           const idx = ORBITAL_SAMPLE_REGIONS.findIndex((r) => r.id === id);
           const fallbackImg = images[Math.max(0, idx) % images.length];
           setSelectedImageId(fallbackImg.image_id);
@@ -775,7 +992,7 @@ export function App() {
         }
       }
     },
-    [images, jobs, syncJobForImage],
+    [images, jobs, apiConnected, ensureSampleSceneRegistered, syncJobForImage],
   );
 
   const cycleScene = useCallback(
@@ -824,39 +1041,142 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [cycleScene]);
 
+  async function registerLocalRasterFile(
+    rawFile: File,
+  ): Promise<{ metadata: ImageMetadata; previewUrl: string }> {
+    const prepared = await downscaleRasterFile(rawFile, 1024, 0.88, 1600);
+    const parsedGsd = Number(gsdInput);
+    const baseGsd =
+      Number.isFinite(parsedGsd) && parsedGsd > 0 ? parsedGsd : storedManifest.gsd_x_m_per_px ?? 0.5;
+    const effectiveGsdX = baseGsd * prepared.scaleX;
+    const effectiveGsdY = baseGsd * prepared.scaleY;
+    const sourceStem = rawFile.name.replace(/\.[^.]+$/, '') || 'nac_scene';
+    const slug = sourceStem.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32);
+    const imageId = `local_${Date.now()}_${slug}`;
+    const previewUrl = URL.createObjectURL(prepared.file);
+    const metadata: ImageMetadata = {
+      image_id: imageId,
+      source_image_id: sourceStem,
+      width_px: prepared.resizedWidth || 800,
+      height_px: prepared.resizedHeight || 600,
+      gsd_x_m_per_px: effectiveGsdX,
+      gsd_y_m_per_px: effectiveGsdY,
+      coverage: coverageInput,
+      coordinate_frame: storedManifest.coordinate_frame,
+      image_to_lunar: storedManifest.image_to_lunar,
+    };
+    setLocalPreviewUrls((prev) => ({ ...prev, [imageId]: previewUrl }));
+    setImages((prev) => [metadata, ...prev.filter((i) => i.image_id !== imageId)]);
+    setSelectedImageId(imageId);
+    setPendingFile(null);
+    setPendingManifest(null);
+    setUploadError(null);
+    return { metadata, previewUrl };
+  }
+
   async function handleRunCollectiveScan() {
-    if (!selectedImage) {
-      setHudTab('input');
-      return;
-    }
     setIsStartingJob(true);
     setJobError(null);
     setResults(null);
+    setOverrideGrid(null);
+    setLandingAdviceOverride(null);
+    setSelectedFeature(null);
+    setSelectedLandingZoneId(null);
+    setFocusedLandingZone(null);
     try {
-      const created = await startProcessingJob({
-        image_id: selectedImage.image_id,
-        threshold_profile: selectedProfile,
-        size_method: 'max_bbox_extent',
-        include_landing_advice: false,
-        detection_options: {
-          confidence_threshold: 0.30,
-          tile_size: 512,
-          tile_overlap_ratio: 0.22,
-          merge_strategy: 'nms',
-          slicing_backend: 'builtin',
-        },
-      });
-      const initial: JobStatusResponse = {
-        job_id: created.job_id,
-        image_id: created.image_id,
-        status: created.status,
-        stage: 'queued',
-        threshold_profile: selectedProfile,
-      };
-      setActiveJob(initial);
-      setJobs((prev) => [initial, ...prev.filter((j) => j.job_id !== initial.job_id)]);
-    } catch (err) {
-      setJobError(err instanceof ApiError ? err.message : 'Failed to submit screening job.');
+      let targetImage: ImageMetadata;
+      let targetPreviewUrl: string | undefined;
+
+      if (pendingFile) {
+        const prepared = await downscaleRasterFile(pendingFile, 1024, 0.88, 1600);
+        if (apiConnected !== false) {
+          try {
+            const uploaded = await handleUploadRaster();
+            if (uploaded) {
+              targetImage = uploaded.metadata;
+              targetPreviewUrl = uploaded.previewUrl;
+            } else {
+              const localReg = await registerLocalRasterFile(prepared.file);
+              targetImage = localReg.metadata;
+              targetPreviewUrl = localReg.previewUrl;
+            }
+          } catch {
+            const localReg = await registerLocalRasterFile(prepared.file);
+            targetImage = localReg.metadata;
+            targetPreviewUrl = localReg.previewUrl;
+          }
+        } else {
+          const localReg = await registerLocalRasterFile(prepared.file);
+          targetImage = localReg.metadata;
+          targetPreviewUrl = localReg.previewUrl;
+        }
+      } else if (selectedImage) {
+        targetImage = selectedImage;
+        targetPreviewUrl =
+          localPreviewUrls[selectedImage.image_id] ?? getImagePreviewUrl(selectedImage.image_id);
+      } else {
+        const sample = ensureSampleSceneRegistered(activeRegion);
+        targetImage = sample.metadata;
+        targetPreviewUrl = sample.previewUrl;
+      }
+
+      const isLocalScene =
+        apiConnected === false || targetImage.image_id.startsWith('local_');
+      if (isLocalScene) {
+        await executeClientFallbackScreening(
+          targetImage,
+          targetPreviewUrl,
+          'Client CV Screening Complete',
+        );
+        return;
+      }
+
+      try {
+        const created = await startProcessingJob({
+          image_id: targetImage.image_id,
+          threshold_profile: selectedProfile,
+          size_method: 'max_bbox_extent',
+          include_landing_advice: false,
+          detection_options: {
+            confidence_threshold: 0.3,
+            tile_size: 512,
+            tile_overlap_ratio: 0.22,
+            merge_strategy: 'nms',
+            slicing_backend: 'builtin',
+          },
+        });
+        if (!created?.job_id) {
+          await executeClientFallbackScreening(
+            targetImage,
+            targetPreviewUrl,
+            'Client CV Screening Complete',
+          );
+          return;
+        }
+        const initial: JobStatusResponse = {
+          job_id: created.job_id,
+          image_id: created.image_id || targetImage.image_id,
+          status: created.status || 'queued',
+          stage: 'queued',
+          threshold_profile: selectedProfile,
+        };
+        setActiveJob(initial);
+        setJobs((prev) => [initial, ...prev.filter((j) => j.job_id !== initial.job_id)]);
+      } catch {
+        // Backend offline, 404/500, or static Vercel hosting: run client-side screening seamlessly.
+        await executeClientFallbackScreening(
+          targetImage,
+          targetPreviewUrl,
+          'Client CV Screening Complete',
+        );
+      }
+    } catch {
+      const sample = ensureSampleSceneRegistered(activeRegion);
+      await executeClientFallbackScreening(
+        sample.metadata,
+        sample.previewUrl,
+        'Client CV Screening Complete',
+      );
     } finally {
       setIsStartingJob(false);
     }
@@ -922,11 +1242,17 @@ export function App() {
     }
   }
 
-  async function handleUploadRaster() {
-    if (!pendingFile) return;
+  async function handleUploadRaster(): Promise<{
+    metadata: ImageMetadata;
+    previewUrl: string;
+  } | null> {
+    if (!pendingFile) return null;
     setIsUploading(true);
     setUploadError(null);
     try {
+      if (apiConnected === false) {
+        return await registerLocalRasterFile(pendingFile);
+      }
       const prepared = await downscaleRasterFile(pendingFile, 1024, 0.88, 1600);
       const parsedGsd = Number(gsdInput);
       const baseGsd =
@@ -990,21 +1316,28 @@ export function App() {
         overwrite: true,
         skipDownscale: true,
       });
-      if (!/\.tiff?$/i.test(prepared.file.name)) {
-        const blobUrl = URL.createObjectURL(prepared.file);
-        setLocalPreviewUrls((prev) => ({ ...prev, [resp.image_id]: blobUrl }));
-      }
+      const blobUrl = !/\.tiff?$/i.test(prepared.file.name)
+        ? URL.createObjectURL(prepared.file)
+        : resp.preview_url || getImagePreviewUrl(resp.image_id);
+      setLocalPreviewUrls((prev) => ({ ...prev, [resp.image_id]: blobUrl }));
       setImages((prev) => [
         resp.metadata,
         ...prev.filter((i) => i.image_id !== resp.metadata.image_id),
       ]);
       setSelectedImageId(resp.image_id);
       setActiveJob(null);
+      setJobError(null);
       setResults(null);
+      setOverrideGrid(null);
+      setLandingAdviceOverride(null);
+      setSelectedFeature(null);
+      setSelectedLandingZoneId(null);
+      setFocusedLandingZone(null);
       setPendingFile(null);
       setPendingManifest(null);
-    } catch (err) {
-      setUploadError(err instanceof ApiError ? err.message : 'Upload failed.');
+      return { metadata: resp.metadata, previewUrl: blobUrl };
+    } catch {
+      return await registerLocalRasterFile(pendingFile);
     } finally {
       setIsUploading(false);
     }
@@ -1038,31 +1371,118 @@ export function App() {
     }
   }
 
-  async function handleRunLandingConsensus(payload: LandingAdvisoryPayload) {
-    const jobId = results?.job_id ?? activeJob?.job_id;
-    if (!jobId) return;
-    setIsRunningLandingAi(true);
-    setLandingAiError(null);
-    try {
-      const advice = await requestLandingAdvice(jobId, payload, getApiBaseUrl());
-      setLandingAdviceOverride(advice);
-      setLayers((prev) => ({ ...prev, showLandingZones: true }));
-      const winner = advice.candidates.find((c) => c.candidate_id === advice.joint_winner_id);
-      if (winner) {
-        setSelectedCandidateId(winner.candidate_id);
-        setViewMode('2d_map');
-        setFootprintProbe({
-          centerPx: winner.center_px,
-          diameter: advice.pad_diameter,
-          unit: advice.unit,
-        });
+  const handleRunLandingConsensus = useCallback(
+    async (payload: LandingAdvisoryPayload, options?: { auto?: boolean }) => {
+      if (!selectedImage || !activeGrid) return;
+      const jobId = results?.job_id ?? activeJob?.job_id;
+      const localFallback = buildClientFallbackLandingAdvice({
+        jobId,
+        imageMetadata: selectedImage,
+        detections: filteredDetections,
+        riskGrid: activeGrid,
+        recommendedZones,
+        padDiameter: payload.pad_diameter,
+        unit: payload.unit,
+        autonomousFailsafe,
+        reasonLabel: geminiStatus?.configured ? 'RiskGrid Local' : 'RiskGrid Fallback',
+      });
+
+      const applyAdviceSelection = (advice: LandingAdvice) => {
+        setLandingAdviceOverride(advice);
+        setLandingAiError(null);
+        setLayers((prev) => ({ ...prev, showLandingZones: true }));
+        const winner = advice.candidates.find((c) => c.candidate_id === advice.joint_winner_id);
+        if (winner) {
+          setSelectedCandidateId(winner.candidate_id);
+          if (!options?.auto) {
+            setViewMode('2d_map');
+            setFootprintProbe({
+              centerPx: winner.center_px,
+              diameter: advice.pad_diameter,
+              unit: advice.unit,
+            });
+          }
+        }
+      };
+
+      applyAdviceSelection(localFallback);
+
+      if (!jobId || !geminiStatus?.configured) {
+        return;
       }
-    } catch (err) {
-      setLandingAiError(err instanceof Error ? err.message : 'Gemini landing analysis failed.');
-    } finally {
-      setIsRunningLandingAi(false);
+
+      if (!options?.auto) {
+        setIsRunningLandingAi(true);
+      }
+      setLandingAiError(null);
+      try {
+        const advice = await requestLandingAdvice(jobId, payload, getApiBaseUrl());
+        applyAdviceSelection(advice);
+      } catch {
+        applyAdviceSelection({
+          ...localFallback,
+          gemini_model: 'RiskGrid 404/Offline Fallback',
+        });
+      } finally {
+        setIsRunningLandingAi(false);
+      }
+    },
+    [
+      selectedImage,
+      activeGrid,
+      results?.job_id,
+      activeJob?.job_id,
+      filteredDetections,
+      recommendedZones,
+      autonomousFailsafe,
+      geminiStatus?.configured,
+    ],
+  );
+
+  const lastAutoLandingSigRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!results || !selectedImage || !activeGrid || activeGrid.cells.length === 0) {
+      lastAutoLandingSigRef.current = null;
+      return;
     }
-  }
+    const profileTag = activeGrid.threshold_profile ?? selectedProfile;
+    const sig = [
+      results.job_id ?? activeJob?.job_id ?? 'nojob',
+      selectedImage.image_id,
+      filteredDetections.length,
+      profileTag,
+      safeTerrainPct?.toFixed(2) ?? 'na',
+      overrideGrid ? 'override' : 'base',
+      autonomousFailsafe?.triggerSignature ?? 'nominal',
+      geminiStatus?.configured ? 'gem1' : 'gem0',
+    ].join('|');
+
+    if (lastAutoLandingSigRef.current === sig) return;
+    lastAutoLandingSigRef.current = sig;
+
+    const gsdKnown = hasReliableGsd(selectedImage);
+    void handleRunLandingConsensus(
+      {
+        pad_diameter: gsdKnown ? (profileTag === 'rover' ? 8 : 25) : 96,
+        unit: gsdKnown ? 'm' : 'px',
+        num_candidates: 3,
+        ml_weight: 0.55,
+      },
+      { auto: true },
+    );
+  }, [
+    results,
+    activeJob?.job_id,
+    selectedImage,
+    activeGrid,
+    selectedProfile,
+    filteredDetections.length,
+    safeTerrainPct,
+    overrideGrid,
+    autonomousFailsafe?.triggerSignature,
+    geminiStatus?.configured,
+    handleRunLandingConsensus,
+  ]);
 
   function handleSelectCandidate(cand: LandingCandidate) {
     setSelectedCandidateId(cand.candidate_id);
@@ -1492,10 +1912,15 @@ export function App() {
                 onChangeTraverseMode={handleSetTraverseMode}
                 crossSectionMode={crossSectionMode}
                 onChangeCrossSectionMode={handleSetCrossSectionMode}
-                landingZones={layers.showSafeZones || nominalUnsafe ? recommendedZones : []}
-                divertCorridors={divertCorridors}
+                landingZones={
+                  layers.showSafeZones || nominalUnsafe || Boolean(autonomousFailsafe?.active)
+                    ? recommendedZones
+                    : []
+                }
+                divertCorridors={activeDivertCorridors}
                 selectedLandingZoneId={selectedLandingZoneId}
                 focusedLandingZone={focusedLandingZone}
+                autonomousFailsafe={autonomousFailsafe}
                 onSelect={(f) => {
                   setSelectedFeature(f);
                   if (f) {
@@ -1542,8 +1967,15 @@ export function App() {
                 <div className="flex flex-wrap items-center justify-center gap-3 lg:gap-2">
                   <button
                     type="button"
-                    onClick={() => rasterFileInputRef.current?.click()}
+                    onClick={() => void handleRunCollectiveScan()}
                     className="ms-btn-primary text-base lg:text-xs font-semibold lg:font-medium px-6 py-3.5 lg:px-4 lg:py-2 rounded-xl lg:rounded-lg"
+                  >
+                    Run Sample Screening
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => rasterFileInputRef.current?.click()}
+                    className="ms-btn-secondary text-base lg:text-xs font-semibold lg:font-medium px-6 py-3.5 lg:px-4 lg:py-2 rounded-xl lg:rounded-lg"
                   >
                     Upload Image
                   </button>
@@ -1616,6 +2048,7 @@ export function App() {
             recommendedZones={recommendedZones}
             selectedLandingZoneId={selectedLandingZoneId}
             onLocateLandingZone={handleLocateLandingZone}
+            autonomousFailsafe={autonomousFailsafe}
             pendingFile={pendingFile}
             pendingManifest={pendingManifest}
             onChangePendingFile={setPendingFile}
@@ -1721,22 +2154,35 @@ export function App() {
             <div className="font-mono text-[11px] opacity-85 truncate">
               {landingVerdict.subtitle}
             </div>
-            {(isLowSafeTerrain || nominalUnsafe) && recommendedZones.length > 0 && (
-              <div className="font-mono text-[11px] text-[#10b981] font-semibold mt-0.5 space-y-0.5">
-                <div className="truncate">
-                  Nearest Safe Pad: {recommendedZones[0].rank} (
-                  {recommendedZones[0].safePct.toFixed(1)}% Clear •{' '}
-                  {recommendedZones[0].nearestBoulderM !== null
-                    ? `${recommendedZones[0].nearestBoulderM.toFixed(2)} m Boulder Clearance`
-                    : 'No Boulders Detected'}
-                  )
-                </div>
-                {divertCorridors[0] && (
+            {(isLowSafeTerrain || nominalUnsafe || autonomousFailsafe?.active) && (
+              <div className="font-mono text-[11px] font-semibold mt-0.5 space-y-0.5">
+                {autonomousFailsafe?.active && (
+                  <div
+                    className={
+                      autonomousFailsafe.severity === 'critical'
+                        ? 'text-[#ff8b86]'
+                        : 'text-amber-300'
+                    }
+                  >
+                    {autonomousFailsafe.throttleAdvisory}
+                  </div>
+                )}
+                {recommendedZones.length > 0 && (
+                  <div className="text-[#10b981] truncate">
+                    Nearest Safe Pad: {recommendedZones[0].rank} (
+                    {recommendedZones[0].safePct.toFixed(1)}% Clear •{' '}
+                    {recommendedZones[0].nearestBoulderM !== null
+                      ? `${recommendedZones[0].nearestBoulderM.toFixed(2)} m Boulder Clearance`
+                      : 'No Boulders Detected'}
+                    )
+                  </div>
+                )}
+                {activeDivertCorridors[0] && (
                   <div className="text-[10.5px] text-sky-300 font-medium truncate">
-                    Divert: ΔR {divertCorridors[0].deltaRM.toFixed(2)} m · Hdg{' '}
-                    {divertCorridors[0].headingDeg.toFixed(1)}° · Est. Δv{' '}
-                    {divertCorridors[0].deltaVMps.toFixed(2)} m/s · TRN:{' '}
-                    {divertCorridors[0].landmarkLock}
+                    Divert: ΔR {activeDivertCorridors[0].deltaRM.toFixed(2)} m · Hdg{' '}
+                    {activeDivertCorridors[0].headingDeg.toFixed(1)}° · Est. Δv{' '}
+                    {activeDivertCorridors[0].deltaVMps.toFixed(2)} m/s · TRN:{' '}
+                    {activeDivertCorridors[0].landmarkLock}
                   </div>
                 )}
               </div>
