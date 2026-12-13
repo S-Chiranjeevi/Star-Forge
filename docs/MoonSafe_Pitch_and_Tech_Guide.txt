@@ -1,0 +1,252 @@
+================================================================================
+MOONSAFE (STAR-FORGE / LUNAR BOULDER MAPPER)
+COMPLETE TECHNICAL ARCHITECTURE, ALGORITHMS, DATASETS & JUDGE PITCH GUIDE
+================================================================================
+
+1. ELEVATOR PITCH (30-SECOND SUMMARY)
+--------------------------------------------------------------------------------
+Problem:
+Lunar landers and rovers (e.g., Chandrayaan, Artemis, CLPS) face catastrophic
+hazards from meter-scale boulders, steep crater rims, and deep depressions.
+Raw Lunar Reconnaissance Orbiter Narrow Angle Camera (LRO NAC) strips are huge,
+uncalibrated when stripped of metadata, and slow to inspect manually—while
+onboard rovers need real-time protection against potholes and rollover slopes.
+
+Solution:
+MoonSafe is a full-stack lunar landing & rover hazard screening workbench
+(installable as a Progressive Web App on mobile and desktop) that:
+  1. Detects lunar boulders in <10 seconds using a custom-trained YOLOv8n model
+     on real LRO NAC data.
+  2. Computes physically honest 2D boulder sizes, uncertainty bounds, and
+     configurable Safe / Caution / Unsafe / Uncertain RiskGrid heatmaps
+     (lander, rover, or AI-recommended vehicle profiles).
+  3. Optionally combines deterministic ML scores with Gemini Vision
+     (gemini-2.5-flash) in a mutual-veto consensus to catch boulder-free macro
+     hazards (crater rims, scarps, deep shadows).
+  4. Visualizes scenes in 3D Lunar Orbit, 3D Surface Relief, and a non-Earth 2D
+     Leaflet Hazard Map (L.CRS.Simple) with a Traverse Planner and Landing
+     Zone Recommender.
+  5. Includes Rover Guard, turning a linked mobile PWA into a live rover node
+     with real-time camera pothole detection and gyroscope rollover alerts
+     streamed to Laptop Mission Control.
+
+Scientific Honesty Guardrail:
+All screening outputs carry `screening_only: true`—it is a decision-support
+screening aid, not mission-certified landing guidance.
+
+
+2. COMPLETE TECH STACK & OPEN-SOURCE TECHNOLOGIES
+--------------------------------------------------------------------------------
+
+[A] Frontend & Progressive Web App (PWA)
+- React 18 + TypeScript 5.6 + Vite 5.4:
+  Modular workbench (App.tsx, TacticalDrawer.tsx, WorkbenchToolbars.tsx) with
+  code-split lazy views.
+- Tailwind CSS 3.4 + Lucide React:
+  NASA editorial dark theme, responsive bottom-sheet mobile HUD & desktop
+  tactical drawer.
+- Leaflet 1.9.4 + React-Leaflet 4.2:
+  Non-Earth L.CRS.Simple 2D hazard map (LeafletMapCanvas.tsx) supporting both
+  image_px and lunar_local_m affine coordinates, split-compare slider, and
+  traverse corridors.
+- Three.js 0.169 + React Three Fiber 8.17 + Drei 9.114:
+  * OrbitalMoonCanvas.tsx: 3D lunar globe with locked landing pins.
+  * TerrainContext3D.tsx: Real DEM elevation mesh (when DEM is supplied) or
+    smoothed luminance 3D relief with draped boulder pins & risk cells.
+- Web Platform / PWA APIs:
+  * Web App Manifest (manifest.webmanifest) + Service Worker (sw.js) + Install
+    Prompt (PwaInstallPrompt.tsx).
+  * WebRTC getUserMedia (CameraCaptureModal.tsx & RoverMonitorPanel.tsx).
+  * DeviceOrientationEvent / DeviceMotionEvent (gyroscope & accelerometer).
+  * Web Audio API + Navigator Vibration API (instant hazard alarms).
+
+[B] Backend & Geospatial / Risk Engine
+- Python 3.12+ + FastAPI + Uvicorn + Pydantic v2:
+  Background job queue (runner.py), REST API (/api/v1/images, /jobs,
+  /risk-grid, /landing-advice, /rover/sessions), CORS, and local file store
+  (storage.py).
+- Pillow (PIL) + optional Rasterio / GDAL:
+  Validates PNG / JPEG / 16-bit / float TIFFs, normalizes 16-bit NAC previews
+  with disk caching, and extracts GeoTIFF lunar CRS / affine transforms
+  (loader.py).
+- Deployment & Infrastructure:
+  Docker (infra/backend.Dockerfile with OMP_NUM_THREADS=1 single-thread OpenMP
+  tuning), Nginx, Vercel (frontend + PWA headers), and Render (backend).
+
+[C] Machine Learning, Computer Vision & Multimodal AI
+- PyTorch + Ultralytics YOLOv8n:
+  Single-stage CNN boulder detector (models/moonsafe-yolov8n-lunar-100pct-v2.pt),
+  pre-warmed with a dummy forward pass at startup.
+- NumPy + Custom Slicing (ml/detector/slicing.py) + optional SAHI:
+  Sliding-window tiling, WBF (Weighted Box Fusion) & NMS (Non-Maximum
+  Suppression) with IoU + IoS thresholds, and fast single-pass
+  max_inference_dim scaling.
+- Google Gemini REST API (gemini-2.5-flash):
+  Opt-in terrain macro-hazard vetting (advisor.py) and AI vehicle threshold
+  advisor (ThresholdControlsPanel.tsx), with multi-key failover, 300s HTTP 429
+  cooldown, and server/browser caches.
+
+
+3. DATASETS & DATA CURATION POLICY
+--------------------------------------------------------------------------------
+Primary Dataset:
+- BOULDERING Dataset (Prieur et al., 2024), Zenodo record 14250874,
+  DOI 10.5281/zenodo.14250874, License: CC-BY-4.0.
+- The curation pipeline (ml/data/bouldering.py, prepare_dataset.py) filters out
+  Mars imagery (ESP_, PSP_, TRA_) and ingests only verified LRO LROC NAC lunar
+  observations.
+
+Additional Curation & Exclusions:
+- Label Studio converter (ml/data/label_studio.py) for custom NAC tiles
+  (rejects rotated rectangles to preserve axis-aligned YOLO accuracy).
+- Bickel Rockfall Exclusion (ml/data/bickel_policy.py): Excludes rockfall-track
+  datasets by default because they annotate displaced rockfall trails rather
+  than exhaustive standalone boulders.
+
+Zero-Leakage Observation-Grouped Splits (ml/data/split.py):
+Neighboring tiles from the same LRO NAC observation share lighting, morphology,
+and GSD, so random splitting causes data leakage. MoonSafe groups strictly by
+source_observation_id / site_id (zero_group_leakage_verified: true):
+  - Train: 3,255 tiles across 41 LRO NAC observations (113,023 boulder boxes)
+  - Val:     702 tiles across  8 unseen observations  ( 20,775 boulder boxes)
+  - Test:    700 tiles across  7 unseen observations  ( 17,845-17,849 boxes)
+
+
+4. ALGORITHMS EXPLAINED (ML, CV, MATH & HEURISTICS)
+--------------------------------------------------------------------------------
+
+[A] Trained ML Algorithm: YOLOv8n Small-Object Detector
+- Architecture: YOLOv8n (You Only Look Once v8 Nano), single-class (0: boulder).
+- Small-Object Training Recipe:
+  Median LRO NAC boulders are ~6x6 px. Standard augmentations (mosaic=1.0,
+  erasing=0.4) shrink or erase small rocks. MoonSafe trained with:
+    * optimizer = AdamW, lr = 0.00035, cosine LR decay (cos_lr=True)
+    * epochs = 6, batch_size = 16, imgsz = 640, max_det = 1000
+    * mosaic = 0.0, erasing = 0.0, scale = 0.2, flipud = 0.5, fliplr = 0.5
+- Measured Held-Out Test Performance (700 unseen tiles):
+    * At imgsz=640: Precision 0.5144, Recall 0.4439, mAP@0.5 = 0.4309,
+      mAP@0.5:0.95 = 0.1373
+    * At imgsz=800: Precision 0.5362, Recall 0.4857, mAP@0.5 = 0.4814,
+      mAP@0.5:0.95 = 0.1577 (~2.5x over the early 10%-5ep baseline 0.1915)
+- Sub-10s Production Fast Path:
+  backend/moonsafe/detect/__init__.py sets max_inference_dim=1024,
+  image_size=416, per_tile_max_detections=300, tile_overlap_ratio=0.0 (single
+  pass with exact coordinate rescaling back to native pixels) + startup dummy
+  warmup_model() pass.
+
+[B] Computer Vision Post-Processing & Projected Sizing
+- Tiled Box Merging (ml/detector/slicing.py):
+  Supports WBF (Weighted Box Fusion—averages overlapping coordinates weighted
+  by confidence) and NMS using IoU + IoS (Intersection over Smaller area).
+- 2D Projected Sizing (backend/moonsafe/geo/size.py):
+  Converts pixel bounding boxes into meters via GSD using selectable metrics
+  (max_bbox_extent, mean_bbox_extent, geometric_mean_bbox_extent,
+  bbox_diagonal) with analytical uncertainty propagation (+/- m). True 3D
+  boulder height is never fabricated from a 2D monocular image.
+
+[C] Deterministic RiskGrid & Mission Planning Algorithms
+- RiskGrid Classifier (backend/moonsafe/risk/scorer.py):
+  Scores spatial grid cells as safe, caution, unsafe, or uncertain based on
+  vehicle profile (lander, rover, custom) using a worst_case conflict policy
+  across boulder size, density, and coverage. Missing GSD or incomplete
+  coverage forces cells to uncertain.
+- Traverse Planner (frontend/src/features/map/traverse.ts):
+  Measures path distance, counts boulders inside a +/-5 m rover corridor, and
+  summarizes traversed risk classes.
+- Safer Landing Zone Recommender (frontend/src/features/map/landingZones.ts):
+  Ranks top 3 non-overlapping 3x3 cell pads by clear-terrain percentage and
+  distance to nearest boulders.
+- Instant Client-Side Threshold Recalculation (missionTools.ts + /api/risk-grid):
+  Updates the RiskGrid live as sliders change without re-running YOLO.
+
+[D] Joint ML + Gemini Consensus (Opt-In Dual-AI Safety)
+- Stage 1 (ml_score, 0..100): Scores candidate pads from enclosed boulders,
+  rim-buffer boulders, and RiskGrid cell hazards.
+- Stage 2 (gemini_score, 0..100): Sends one compact 512 px annotated overview
+  + zoomed candidate crops to gemini-2.5-flash with strict JSON schema output
+  to spot boulder-free hazards (crater rims, steep walls, shadows).
+- Stage 3 (fuse_ml_and_gemini_decisions):
+  Weighted consensus: ml_weight * ml_score + (1 - ml_weight) * gemini_score
+  with hard mutual veto (either side issuing a veto forces final_verdict='unsafe'
+  and caps joint_score < 40).
+- Gemini Utilization Minimization:
+  Opt-in only (0 Gemini calls during normal Run Screening), 300s cooldown on
+  HTTP 429 keys, multi-key failover, server caches (_THRESHOLD_ADVISOR_CACHE,
+  _LANDING_SCREENING_CACHE), and browser localStorage cache.
+
+[E] 3D Surface Relief & Live Rover Guard CV
+- 3D Surface (TerrainContext3D.tsx):
+  Renders a real DEM mesh when elevationData is provided; otherwise builds a
+  128x128 luminance heightfield with two 3x3 smoothing passes, recomputed
+  vertex normals, and draped boulder/risk markers (clearly labeled as
+  uncalibrated shading relief).
+- Rover Guard (RoverMonitorPanel.tsx):
+  * Forward Pothole CV (~6.5 fps): Analyzes the lower 60% ground ROI on a
+    160x120 canvas; computes local mean and std dev, flags dark depressions
+    with high Sobel edge contrast, identifies sector (LEFT/CENTER/RIGHT), and
+    draws bounding alerts.
+  * Gyroscope Rollover Guard: Reads DeviceOrientationEvent (beta pitch, gamma
+    roll, alpha heading) + DeviceMotionEvent accelerometer fallback, computes
+    totalTilt = hypot(pitch, roll), flags critical incline (> threshold) or
+    inversion (> 95 deg), fires Web Audio alarms + haptic vibration, and syncs
+    live frames/telemetry to Laptop Mission Control via /api/v1/rover/sessions.
+
+
+5. RECOMMENDED 2-MINUTE LIVE DEMO FLOW FOR JUDGES
+--------------------------------------------------------------------------------
+1. Cover & 3D Orbit (0:00-0:20):
+   Show the PWA install prompt and 3D Lunar Orbit with locked sample regions.
+2. Sub-10s Screening (0:20-0:55):
+   Upload a sample LRO NAC image (auto-manifest applies 0.50 m/px & valid
+   coverage) -> Click Run Screening -> results appear in <10s with Landing
+   Safety Verdict banner.
+3. 2D Hazard Map, Thresholds & Traverse (0:55-1:25):
+   Switch to 2D Hazard Map, toggle YOLO Detections / Hazard Grid / Split-Compare,
+   draw a Traverse Path, adjust thresholds live, and optionally run Gemini + ML
+   Consensus in Inspector -> ML + GEMINI.
+4. 3D Surface (1:25-1:40):
+   Switch to 3D Surface, select Grazing angle, adjust Relief & Wireframe.
+5. Rover Guard Mobile-to-Laptop Demo (1:40-2:00):
+   Click Rover Guard on laptop (opens Mission Control + QR code without turning
+   on laptop webcam). Open the PWA on mobile, tilt past 30 deg or point at a
+   dark pit -> instant critical alert & alarm on both phone and laptop.
+
+
+6. JUDGE Q&A PLAYBOOK
+--------------------------------------------------------------------------------
+Q1: Why mAP@0.5 = 0.48 instead of 0.90+? Isn't that risky for landing?
+A:  Orbital 0.5 m/px boulder detection has tiny ~6x6 px targets that look like
+    shadowed micro-craters. More importantly, we enforced strict
+    observation-grouped splits (zero_group_leakage_verified: true) so zero
+    tiles from test observations leak into training. Every output is marked
+    screening_only: true, includes analytical uncertainty bounds, and pairs
+    YOLO with RiskGrid + Gemini mutual veto for human-in-the-loop screening.
+
+Q2: How do you prevent hallucinating boulder sizes or coordinates?
+A:  If GSD is missing or coverage is missing/partial, boulder sizes stay null,
+    coordinates stay in image_px, and RiskGrid cells are marked uncertain—
+    never fabricated.
+
+Q3: Why Dual-AI (YOLOv8n + Gemini Vision) instead of only one?
+A:  YOLO counts hundreds of tiny boulders fast and deterministically, but
+    cannot see boulder-free macro hazards (crater walls, scarps, deep shadows).
+    LLMs cannot precisely box 500 tiny rocks. Mutual-veto fusion gets both—and
+    keeping Gemini opt-in keeps normal scans <10s with minimal quota usage.
+
+Q4: How does PyTorch/YOLO run in <10s on free-tier CPU hosting?
+A:  (1) Single-thread OpenMP/MKL pinning (OMP_NUM_THREADS=1) prevents thread
+    thrashing; (2) startup dummy predict() pre-warms PyTorch kernels; (3)
+    client-side resize + max_inference_dim=1024 single-pass 416 px inference
+    with exact coordinate rescaling; (4) Gemini decoupled from blocking scans.
+
+Q5: How does 3D Surface work without a DEM file?
+A:  When real DEM elevationData is present, it renders a meter-scaled DEM mesh.
+    Otherwise, it derives a smoothed 128x128 luminance relief mesh with draped
+    boulder pins and explicitly labels it as uncalibrated shading relief.
+
+Q6: How does Laptop-to-Mobile Rover Guard work without native app store apps?
+A:  MoonSafe is an installable PWA. The phone runs real-time canvas pothole CV
+    and gyroscope tilt monitoring locally and streams compressed frames, tilt
+    telemetry, and remote start/stop commands via the FastAPI relay
+    (/api/v1/rover/sessions/{id}) to Laptop Mission Control.
+================================================================================

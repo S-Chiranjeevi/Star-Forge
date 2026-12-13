@@ -552,67 +552,26 @@ input[type='range'].ms-slider::-moz-range-thumb {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5) !important;
 }
 
-@keyframes ms-hub-enter {
-  0% {
-    opacity: 0;
-    transform: scale(0.95) translateY(8px);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
+/* Space palette is attached only to the workspace after the opening page. */
+.moonsafe-space {
+  background-color: #070a18;
+  background-image:
+    radial-gradient(ellipse 68% 85% at 78% 18%, rgba(79, 64, 174, 0.34), transparent 72%),
+    radial-gradient(ellipse 58% 66% at 8% 78%, rgba(16, 112, 167, 0.28), transparent 72%),
+    linear-gradient(135deg, #070a18 0%, #0a1024 52%, #0b142a 100%);
 }
 
-@keyframes ms-hub-exit {
-  0% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(0.94) translateY(-6px);
-  }
-}
-
-@keyframes ms-drawer-pulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.55), 0 20px 50px rgba(0, 0, 0, 0.6);
-    border-color: rgba(34, 211, 238, 0.85);
-  }
-  100% {
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
-    border-color: rgba(51, 65, 85, 0.75);
-  }
-}
-
-.ms-hub-enter {
-  animation: ms-hub-enter 210ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-.ms-hub-exit {
-  animation: ms-hub-exit 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
-}
-
-.ms-drawer-pulse {
-  animation: ms-drawer-pulse 750ms ease-out;
-}
-
-@keyframes floatCard {
-  0%,
-  100% {
-    transform: translateY(0px);
-  }
-  50% {
-    transform: translateY(-5px);
-  }
-}
-
-.ms-float-card {
-  animation: floatCard 4s ease-in-out infinite;
-  will-change: transform;
-}
-
-.ms-hub-font,
-.ms-hub-font * {
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+.moonsafe-space-stage {
+  background-color: transparent;
+  background-image:
+    radial-gradient(1px 1px at 8% 14%, rgba(219, 231, 255, 0.6) 98%, transparent 100%),
+    radial-gradient(1px 1px at 17% 67%, rgba(193, 215, 255, 0.42) 98%, transparent 100%),
+    radial-gradient(1px 1px at 29% 31%, rgba(232, 239, 255, 0.44) 98%, transparent 100%),
+    radial-gradient(1px 1px at 43% 83%, rgba(193, 215, 255, 0.4) 98%, transparent 100%),
+    radial-gradient(1px 1px at 58% 21%, rgba(232, 239, 255, 0.52) 98%, transparent 100%),
+    radial-gradient(1px 1px at 67% 72%, rgba(193, 215, 255, 0.38) 98%, transparent 100%),
+    radial-gradient(1px 1px at 82% 41%, rgba(232, 239, 255, 0.5) 98%, transparent 100%),
+    radial-gradient(1px 1px at 94% 17%, rgba(193, 215, 255, 0.45) 98%, transparent 100%),
+    radial-gradient(ellipse 60% 76% at 78% 18%, rgba(72, 60, 164, 0.26), transparent 72%),
+    radial-gradient(ellipse 52% 66% at 8% 82%, rgba(17, 105, 153, 0.2), transparent 72%);
 }

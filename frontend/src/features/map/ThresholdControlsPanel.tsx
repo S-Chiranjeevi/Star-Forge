@@ -268,6 +268,8 @@ function saveStoredVehicleCache(cache: Map<string, ThresholdRecommendResponse>):
           unsafe_boulder_size_m: t.unsafe_boulder_size_m,
           caution_boulder_count: t.caution_boulder_count,
           unsafe_boulder_count: t.unsafe_boulder_count,
+          caution_density_per_100m2: rec.max_density_per_100m2 * 0.4,
+          unsafe_density_per_100m2: rec.max_density_per_100m2,
           min_valid_coverage: t.min_valid_coverage,
           min_detection_confidence: t.min_detection_confidence,
         },
@@ -413,6 +415,8 @@ function saveStoredVehicleCache(cache: Map<string, ThresholdRecommendResponse>):
         unsafe_boulder_size_m: safeUnsafeSize,
         caution_boulder_count: cautionCount,
         unsafe_boulder_count: unsafeCount,
+        caution_density_per_100m2: maxDensityPer100m2 * 0.4,
+        unsafe_density_per_100m2: maxDensityPer100m2,
         min_valid_coverage: minCoverage,
         min_detection_confidence: localConf,
       },
@@ -432,7 +436,7 @@ function saveStoredVehicleCache(cache: Map<string, ThresholdRecommendResponse>):
             Unvalidated
           </span>
         </div>
-        <div role="group" aria-label="Screening profile" className="grid grid-cols-3 gap-1 rounded-lg border border-slate-800 bg-[#070d19]/80 p-1">
+        <div role="group" aria-label="Screening profile" className="grid grid-cols-3 gap-1 rounded-lg border border-slate-800 bg-[#090e20]/80 p-1">
           {(['lander', 'rover', 'custom'] as ThresholdProfile[]).map((option) => (
             <button
               key={option}
@@ -554,7 +558,7 @@ function saveStoredVehicleCache(cache: Map<string, ThresholdRecommendResponse>):
         <button
           type="submit"
           disabled={disabled || isUpdating}
-          className="w-full py-2 px-3 rounded-md border border-slate-600/80 bg-[#0b1322] hover:border-sky-400/70 hover:bg-[#101c31] text-slate-100 font-semibold text-xs inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          className="w-full py-2 px-3 rounded-md border border-slate-600/80 bg-[#192642] hover:border-sky-400/70 hover:bg-[#101c31] text-slate-100 font-semibold text-xs inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isUpdating ? 'animate-spin' : ''}`} />
           <span>{isUpdating ? 'Recalculating RiskGrid…' : 'Apply & Recalculate RiskGrid'}</span>
@@ -600,7 +604,7 @@ function saveStoredVehicleCache(cache: Map<string, ThresholdRecommendResponse>):
               type="button"
               disabled={isAskingBot}
               onClick={() => void handleAskVehicleBot(preset)}
-              className="px-2 py-1 rounded border border-slate-700/80 bg-[#0b1322] hover:border-sky-400/60 hover:text-sky-200 text-[10.5px] text-slate-300 transition-colors cursor-pointer disabled:opacity-50"
+              className="px-2 py-1 rounded border border-slate-700/80 bg-[#192642] hover:border-sky-400/60 hover:text-sky-200 text-[10.5px] text-slate-300 transition-colors cursor-pointer disabled:opacity-50"
             >
               {preset}
             </button>
@@ -706,7 +710,7 @@ function saveStoredVehicleCache(cache: Map<string, ThresholdRecommendResponse>):
             onChange={(e) => setChatInput(e.target.value)}
             placeholder="Enter rover or lander model…"
             disabled={isAskingBot}
-            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[#060c17] border border-slate-700/80 text-slate-100 placeholder:text-slate-500 text-[11.5px] focus:outline-none focus:border-sky-400"
+            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[#10182d] border border-slate-700/80 text-slate-100 placeholder:text-slate-500 text-[11.5px] focus:outline-none focus:border-sky-400"
           />
           <button
             type="submit"

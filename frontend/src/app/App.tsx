@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
-  Compass,
   Download,
   Globe,
   Map as MapIcon,
@@ -322,15 +321,14 @@ function requestGyroFromUserGesture(): void {
 }
 
 export function App() {
+  const rasterFileInputRef = useRef<HTMLInputElement | null>(null);
   const [showCover, setShowCover] = useState(() => !shouldStartInRoverMode());
   const [viewMode, setViewMode] = useState<ViewMode>(() =>
     shouldStartInRoverMode() ? 'rover_monitor' : '2d_map',
   );
   const [hudTab, setHudTab] = useState<HudTab>('overview');
   const [inspectorSubTab, setInspectorSubTab] = useState<InspectorSubTab>('landing');
-  const [railVisible, setRailVisible] = useState(false);
-  const [viewsDropdownOpen, setViewsDropdownOpen] = useState(false);
-  const [drawerPulseKey, setDrawerPulseKey] = useState(0);
+  const [railVisible, setRailVisible] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [apiModalOpen, setApiModalOpen] = useState(false);
@@ -419,8 +417,6 @@ export function App() {
   const selectedImageIdRef = useRef<string | null>(null);
   const selectedProfileRef = useRef<ThresholdProfile>(selectedProfile);
   const localPreviewUrlsRef = useRef<Record<string, string>>(localPreviewUrls);
-  const topNavRef = useRef<HTMLElement | null>(null);
-  const floatingDropdownRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     localPreviewUrlsRef.current = localPreviewUrls;
@@ -445,6 +441,9 @@ export function App() {
       status_message: rawPayload.status_message || 'YOLOv8n Backend Complete',
     };
     setResults(payload);
+    setViewMode('2d_map');
+    setFitSignal((n) => n + 1);
+    if (window.innerWidth < 1024) setRailVisible(false);
     if (payload.risk_grid && payload.risk_grid.cells.length > 0) {
       const imgId = payload.image_id ?? payload.risk_grid.image_id ?? selectedImageIdRef.current;
       const matchedImage = imagesRef.current.find((i) => i.image_id === imgId) ?? null;
@@ -789,10 +788,9 @@ export function App() {
   }, [activeGrid, selectedImage, filteredDetections]);
 
   const divertCorridors = useMemo(() => {
-    if ((!nominalUnsafe && !recommendedZones.length) || !selectedImage || recommendedZones.length === 0) {
+    if (!nominalUnsafe || !selectedImage || recommendedZones.length === 0) {
       return [];
     }
-    if (!nominalUnsafe) return [];
     const resultFrame = activeGrid?.coordinate_frame ?? selectedImage.coordinate_frame;
     const { canvasFrame, affine } = resolveViewerFrame(selectedImage, resultFrame);
     return computeDivertCorridors(
@@ -919,121 +917,6 @@ export function App() {
     setVerdictNonce((n) => n + 1);
   }, [autonomousFailsafe, results?.job_id]);
 
-  const handleRunLandingConsensus = useCallback(
-    async (payload: LandingAdvisoryPayload, options?: { auto?: boolean }) => {
-      if (!selectedImage || !activeGrid) return;
-      const jobId = results?.job_id ?? activeJob?.job_id;
-      const localFallback = buildClientFallbackLandingAdvice({
-        jobId,
-        imageMetadata: selectedImage,
-        detections: filteredDetections,
-        riskGrid: activeGrid,
-        recommendedZones,
-        padDiameter: payload.pad_diameter,
-        unit: payload.unit,
-        autonomousFailsafe,
-        reasonLabel: geminiStatus?.configured ? 'RiskGrid Local' : 'RiskGrid Fallback',
-      });
-
-      const applyAdviceSelection = (advice: LandingAdvice) => {
-        setLandingAdviceOverride(advice);
-        setLandingAiError(null);
-        setLayers((prev) => ({ ...prev, showLandingZones: true }));
-        const winner = advice.candidates.find((c) => c.candidate_id === advice.joint_winner_id);
-        if (winner) {
-          setSelectedCandidateId(winner.candidate_id);
-          if (!options?.auto) {
-            setViewMode('2d_map');
-            setFootprintProbe({
-              centerPx: winner.center_px,
-              diameter: advice.pad_diameter,
-              unit: advice.unit,
-            });
-          }
-        }
-      };
-
-      // Always populate RiskGrid fallback immediately so UI updates at 0ms and never stalls on 404.
-      applyAdviceSelection(localFallback);
-
-      if (!jobId || !geminiStatus?.configured) {
-        return;
-      }
-
-      if (!options?.auto) {
-        setIsRunningLandingAi(true);
-      }
-      setLandingAiError(null);
-      try {
-        const advice = await requestLandingAdvice(jobId, payload, getApiBaseUrl());
-        applyAdviceSelection(advice);
-      } catch {
-        // Silently retain RiskGrid LZ-1..LZ-3 scoring whenever backend returns 404 or Gemini fails.
-        applyAdviceSelection({
-          ...localFallback,
-          gemini_model: 'RiskGrid 404/Offline Fallback',
-        });
-      } finally {
-        setIsRunningLandingAi(false);
-      }
-    },
-    [
-      selectedImage,
-      activeGrid,
-      results?.job_id,
-      activeJob?.job_id,
-      filteredDetections,
-      recommendedZones,
-      autonomousFailsafe,
-      geminiStatus?.configured,
-    ],
-  );
-
-  const lastAutoLandingSigRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!results || !selectedImage || !activeGrid || activeGrid.cells.length === 0) {
-      lastAutoLandingSigRef.current = null;
-      return;
-    }
-    const profileTag = activeGrid.threshold_profile ?? selectedProfile;
-    const sig = [
-      results.job_id ?? activeJob?.job_id ?? 'nojob',
-      selectedImage.image_id,
-      filteredDetections.length,
-      profileTag,
-      safeTerrainPct?.toFixed(2) ?? 'na',
-      overrideGrid ? 'override' : 'base',
-      autonomousFailsafe?.triggerSignature ?? 'nominal',
-      geminiStatus?.configured ? 'gem1' : 'gem0',
-    ].join('|');
-
-    if (lastAutoLandingSigRef.current === sig) return;
-    lastAutoLandingSigRef.current = sig;
-
-    const gsdKnown = hasReliableGsd(selectedImage);
-    void handleRunLandingConsensus(
-      {
-        pad_diameter: gsdKnown ? (profileTag === 'rover' ? 8 : 25) : 96,
-        unit: gsdKnown ? 'm' : 'px',
-        num_candidates: 3,
-        ml_weight: 0.55,
-      },
-      { auto: true },
-    );
-  }, [
-    results,
-    activeJob?.job_id,
-    selectedImage,
-    activeGrid,
-    selectedProfile,
-    filteredDetections.length,
-    safeTerrainPct,
-    overrideGrid,
-    autonomousFailsafe?.triggerSignature,
-    geminiStatus?.configured,
-    handleRunLandingConsensus,
-  ]);
-
   useEffect(() => {
     if (!landingVerdict || verdictDismissed) return;
     const timer = window.setTimeout(() => {
@@ -1147,27 +1030,11 @@ export function App() {
       } else if (e.key === 'Escape') {
         setSearchOpen(false);
         setSelectedFeature(null);
-        setRailVisible(false);
-        setViewsDropdownOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [cycleScene]);
-
-  useEffect(() => {
-    if (!railVisible && !viewsDropdownOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node | null;
-      if (!target) return;
-      if (topNavRef.current?.contains(target)) return;
-      if (floatingDropdownRef.current?.contains(target)) return;
-      setRailVisible(false);
-      setViewsDropdownOpen(false);
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    return () => window.removeEventListener('pointerdown', onPointerDown);
-  }, [railVisible, viewsDropdownOpen]);
 
   async function registerLocalRasterFile(
     rawFile: File,
@@ -1488,6 +1355,119 @@ export function App() {
     }
   }
 
+  const handleRunLandingConsensus = useCallback(
+    async (payload: LandingAdvisoryPayload, options?: { auto?: boolean }) => {
+      if (!selectedImage || !activeGrid) return;
+      const jobId = results?.job_id ?? activeJob?.job_id;
+      const localFallback = buildClientFallbackLandingAdvice({
+        jobId,
+        imageMetadata: selectedImage,
+        detections: filteredDetections,
+        riskGrid: activeGrid,
+        recommendedZones,
+        padDiameter: payload.pad_diameter,
+        unit: payload.unit,
+        autonomousFailsafe,
+        reasonLabel: geminiStatus?.configured ? 'RiskGrid Local' : 'RiskGrid Fallback',
+      });
+
+      const applyAdviceSelection = (advice: LandingAdvice) => {
+        setLandingAdviceOverride(advice);
+        setLandingAiError(null);
+        setLayers((prev) => ({ ...prev, showLandingZones: true }));
+        const winner = advice.candidates.find((c) => c.candidate_id === advice.joint_winner_id);
+        if (winner) {
+          setSelectedCandidateId(winner.candidate_id);
+          if (!options?.auto) {
+            setViewMode('2d_map');
+            setFootprintProbe({
+              centerPx: winner.center_px,
+              diameter: advice.pad_diameter,
+              unit: advice.unit,
+            });
+          }
+        }
+      };
+
+      applyAdviceSelection(localFallback);
+
+      if (!jobId || !geminiStatus?.configured) {
+        return;
+      }
+
+      if (!options?.auto) {
+        setIsRunningLandingAi(true);
+      }
+      setLandingAiError(null);
+      try {
+        const advice = await requestLandingAdvice(jobId, payload, getApiBaseUrl());
+        applyAdviceSelection(advice);
+      } catch {
+        applyAdviceSelection({
+          ...localFallback,
+          gemini_model: 'RiskGrid 404/Offline Fallback',
+        });
+      } finally {
+        setIsRunningLandingAi(false);
+      }
+    },
+    [
+      selectedImage,
+      activeGrid,
+      results?.job_id,
+      activeJob?.job_id,
+      filteredDetections,
+      recommendedZones,
+      autonomousFailsafe,
+      geminiStatus?.configured,
+    ],
+  );
+
+  const lastAutoLandingSigRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!results || !selectedImage || !activeGrid || activeGrid.cells.length === 0) {
+      lastAutoLandingSigRef.current = null;
+      return;
+    }
+    const profileTag = activeGrid.threshold_profile ?? selectedProfile;
+    const sig = [
+      results.job_id ?? activeJob?.job_id ?? 'nojob',
+      selectedImage.image_id,
+      filteredDetections.length,
+      profileTag,
+      safeTerrainPct?.toFixed(2) ?? 'na',
+      overrideGrid ? 'override' : 'base',
+      autonomousFailsafe?.triggerSignature ?? 'nominal',
+      geminiStatus?.configured ? 'gem1' : 'gem0',
+    ].join('|');
+
+    if (lastAutoLandingSigRef.current === sig) return;
+    lastAutoLandingSigRef.current = sig;
+
+    const gsdKnown = hasReliableGsd(selectedImage);
+    void handleRunLandingConsensus(
+      {
+        pad_diameter: gsdKnown ? (profileTag === 'rover' ? 8 : 25) : 96,
+        unit: gsdKnown ? 'm' : 'px',
+        num_candidates: 3,
+        ml_weight: 0.55,
+      },
+      { auto: true },
+    );
+  }, [
+    results,
+    activeJob?.job_id,
+    selectedImage,
+    activeGrid,
+    selectedProfile,
+    filteredDetections.length,
+    safeTerrainPct,
+    overrideGrid,
+    autonomousFailsafe?.triggerSignature,
+    geminiStatus?.configured,
+    handleRunLandingConsensus,
+  ]);
+
   function handleSelectCandidate(cand: LandingCandidate) {
     setSelectedCandidateId(cand.candidate_id);
     setViewMode('2d_map');
@@ -1561,38 +1541,33 @@ export function App() {
           sceneCount={images.length}
           onOpenOrbit={() => {
             setShowCover(false);
-            setViewsDropdownOpen(false);
             setViewMode('3d_orbit');
-            setRailVisible(false);
+            setRailVisible(true);
             setHudTab(images.length === 0 ? 'input' : 'overview');
           }}
           onOpenSurface={() => {
             setShowCover(false);
-            setViewsDropdownOpen(false);
             if (!selectedImageId && images.length > 0) setSelectedImageId(images[0].image_id);
             setViewMode('3d_surface');
-            setRailVisible(false);
+            setRailVisible(true);
             setHudTab(images.length === 0 ? 'input' : 'overview');
           }}
           onOpenMap={() => {
             setShowCover(false);
-            setViewsDropdownOpen(false);
             if (!selectedImageId && images.length > 0) setSelectedImageId(images[0].image_id);
             setViewMode('2d_map');
             setFitSignal((n) => n + 1);
-            setRailVisible(false);
+            setRailVisible(true);
             setHudTab(images.length === 0 ? 'input' : 'overview');
           }}
           onOpenInput={() => {
             setShowCover(false);
-            setViewsDropdownOpen(false);
             setViewMode('2d_map');
             setRailVisible(true);
             setHudTab('input');
           }}
           onOpenThresholds={() => {
             setShowCover(false);
-            setViewsDropdownOpen(false);
             if (!selectedImageId && images.length > 0) setSelectedImageId(images[0].image_id);
             setViewMode('2d_map');
             setFitSignal((n) => n + 1);
@@ -1601,7 +1576,6 @@ export function App() {
           }}
           onOpenGemini={() => {
             setShowCover(false);
-            setViewsDropdownOpen(false);
             if (!selectedImageId && images.length > 0) setSelectedImageId(images[0].image_id);
             setViewMode('2d_map');
             setFitSignal((n) => n + 1);
@@ -1612,8 +1586,6 @@ export function App() {
           onOpenRover={() => {
             requestGyroFromUserGesture();
             setShowCover(false);
-            setViewsDropdownOpen(false);
-            setRailVisible(false);
             setViewMode('rover_monitor');
           }}
           onOpenApiModal={() => setApiModalOpen(true)}
@@ -1632,160 +1604,69 @@ export function App() {
       requestGyroFromUserGesture();
     }
     setViewMode(mode);
-    setViewsDropdownOpen(false);
     if (mode === '2d_map') setFitSignal((n) => n + 1);
   };
 
-  const handleToggleTopTab = (tab: HudTab) => {
-    setViewsDropdownOpen(false);
-    if (railVisible && hudTab === tab) {
-      setRailVisible(false);
-      return;
-    }
-    setHudTab(tab);
-    setRailVisible(true);
-    setDrawerPulseKey((k) => k + 1);
+  const showMapTools = () => {
+    setViewMode('2d_map');
+    setFitSignal((n) => n + 1);
+  };
+  const handleTopLayerChange = (next: typeof layers) => {
+    setLayers(next);
+    showMapTools();
+  };
+  const handleToggleSplitCompare = () => {
+    showMapTools();
+    setSplitCompare((prev) => !prev);
+  };
+  const handleToggleTraverse = () => {
+    showMapTools();
+    setTraverseMode((prev) => {
+      const next = !prev;
+      if (next) setCrossSectionMode(false);
+      return next;
+    });
+  };
+  const handleToggleCrossSection = () => {
+    showMapTools();
+    handleSetCrossSectionMode(!crossSectionMode);
   };
 
-  const TOP_MENU_ITEMS: ReadonlyArray<{ id: HudTab; label: string }> = [
-    { id: 'overview', label: 'Overview' },
-    { id: 'input', label: 'Input Scene' },
-    { id: 'thresholds', label: 'Thresholds' },
-    { id: 'inspector', label: 'Inspector' },
-  ];
-
-  const VIEW_OPTIONS: ReadonlyArray<{
-    id: ViewMode;
-    label: string;
-    hint: string;
-    icon: typeof Globe;
-  }> = [
-    { id: '2d_map', label: '2D Hazard Map', hint: 'RiskGrid, detections & safe pads', icon: MapIcon },
-    { id: '3d_orbit', label: '3D Orbit', hint: 'Global LRO NAC pin selector', icon: Globe },
-    { id: '3d_surface', label: '3D Surface', hint: 'Interactive relief terrain mesh', icon: Mountain },
-    { id: 'rover_monitor', label: 'Rover Guard', hint: 'Live mobile rover telemetry', icon: Compass },
-  ];
-
   return (
-    <div
-      style={{ fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" }}
-      className="moonsafe-space min-h-dvh w-full overflow-x-hidden overflow-y-auto flex flex-col lg:h-dvh lg:w-screen lg:overflow-hidden bg-[#05070b] text-[#f1f5f9] select-none"
-    >
-      {/* NASA-Style Top Navigation Bar */}
-      <header
-        ref={topNavRef}
-        className="relative bg-[#0b0d12]/95 backdrop-blur-md border-b border-white/10 h-14 px-4 sm:px-6 flex items-center justify-between gap-3 z-50 shrink-0"
-      >
-        {/* Left Brand */}
-        <button
-          type="button"
-          onClick={() => {
-            setRailVisible(false);
-            setViewsDropdownOpen(false);
-            setShowCover(true);
-          }}
-          title="Return to MoonSafe Cover Hero"
-          className="inline-flex items-center gap-2.5 cursor-pointer shrink-0 group"
-        >
-          <span className="w-7 h-7 rounded-md bg-[#2b8cff]/15 border border-[#2b8cff]/50 flex items-center justify-center group-hover:border-[#2b8cff] transition-colors">
-            <Globe className="w-4 h-4 text-[#2b8cff]" />
-          </span>
-          <span className="font-mono text-xs sm:text-sm font-bold tracking-[0.14em] text-white uppercase whitespace-nowrap">
-            MOONSAFE <span className="text-slate-500">//</span>{' '}
-            <span className="text-[#2b8cff]">LRO NAC</span>
-          </span>
-        </button>
+    <div className="moonsafe-space min-h-dvh w-full overflow-x-hidden overflow-y-auto flex flex-col lg:h-dvh lg:w-screen lg:overflow-hidden bg-[#060818] text-[#f1f5f9] select-none">
+      <input
+        ref={rasterFileInputRef}
+        type="file"
+        accept=".png,.jpg,.jpeg,.tif,.tiff"
+        className="hidden"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0] ?? null;
+          event.currentTarget.value = '';
+          if (!file) return;
+          setPendingFile(file);
+          setHudTab('input');
+          setRailVisible(true);
+        }}
+      />
+      {/* Top Orbital HUD Bar */}
+      <header className="min-h-[68px] lg:min-h-12 shrink-0 px-3.5 sm:px-6 lg:px-4 border-b border-slate-800/80 bg-[#0d1430]/95 backdrop-blur-md flex items-center justify-between gap-2 z-40">
+        <div className="flex items-center gap-2 sm:gap-2.5 lg:gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setShowCover(true)}
+            className="inline-flex items-center gap-1.5 lg:gap-1 text-base sm:text-lg lg:text-xs font-semibold lg:font-medium text-slate-100 lg:text-slate-200 hover:text-white px-3 py-2.5 lg:px-2 lg:py-1 rounded-xl lg:rounded-md hover:bg-white/10 cursor-pointer shrink-0"
+          >
+            <span>Cover</span>
+            <ChevronDown className="w-5 h-5 lg:w-3.5 lg:h-3.5 text-slate-300 lg:text-slate-400" />
+          </button>
 
-        {/* Center Top-Level Menu Items (Desktop) */}
-        {viewMode !== 'rover_monitor' && (
-          <nav aria-label="Workspace menus" className="hidden lg:flex items-center gap-7">
-            {TOP_MENU_ITEMS.map((item) => {
-              const isOpen = railVisible && hudTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-expanded={isOpen}
-                  onClick={() => handleToggleTopTab(item.id)}
-                  className={`inline-flex items-center gap-1 text-[14px] font-semibold transition-colors cursor-pointer py-1 border-b-2 ${
-                    isOpen
-                      ? 'text-[#2b8cff] border-[#2b8cff]'
-                      : 'text-slate-100 border-transparent hover:text-[#2b8cff]'
-                  }`}
-                >
-                  <span>{item.label}</span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
-                      isOpen ? 'rotate-180 text-[#2b8cff]' : ''
-                    }`}
-                  />
-                </button>
-              );
-            })}
-
-            {/* Views Dropdown Trigger */}
-            <div className="relative">
-              <button
-                type="button"
-                aria-expanded={viewsDropdownOpen}
-                onClick={() => {
-                  setRailVisible(false);
-                  setViewsDropdownOpen((v) => !v);
-                }}
-                className={`inline-flex items-center gap-1 text-[14px] font-semibold transition-colors cursor-pointer py-1 border-b-2 ${
-                  viewsDropdownOpen
-                    ? 'text-[#2b8cff] border-[#2b8cff]'
-                    : 'text-slate-100 border-transparent hover:text-[#2b8cff]'
-                }`}
-              >
-                <span>Views</span>
-                <ChevronDown
-                  className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
-                    viewsDropdownOpen ? 'rotate-180 text-[#2b8cff]' : ''
-                  }`}
-                />
-              </button>
-
-              {viewsDropdownOpen && (
-                <div className="absolute top-11 right-0 w-64 bg-[#0d111a]/95 backdrop-blur-xl border border-white/15 rounded-2xl p-2 shadow-[0_24px_60px_rgba(0,0,0,0.8)] flex flex-col gap-1 z-[630]">
-                  {VIEW_OPTIONS.map((opt) => {
-                    const Icon = opt.icon;
-                    const active = viewMode === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => handleSelectViewMode(opt.id)}
-                        className={`w-full text-left px-3 py-2.5 rounded-xl transition-colors flex items-start gap-2.5 cursor-pointer ${
-                          active ? 'bg-[#2b8cff]/18 border border-[#2b8cff]/45' : 'hover:bg-white/10 border border-transparent'
-                        }`}
-                      >
-                        <Icon
-                          className={`w-4 h-4 mt-0.5 shrink-0 ${
-                            active ? 'text-[#2b8cff]' : 'text-slate-400'
-                          }`}
-                        />
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-white">{opt.label}</div>
-                          <div className="text-[11px] text-slate-400">{opt.hint}</div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </nav>
-        )}
-
-        {/* Right Actions */}
-        <div className="flex items-center gap-2 shrink-0">
           {viewMode === 'rover_monitor' && (
             <button
               type="button"
-              onClick={() => handleSelectViewMode('2d_map')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-white hover:border-[#2b8cff]/60 cursor-pointer"
+              onClick={() => setViewMode('3d_orbit')}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-700/70 bg-[#151f3b] px-3 py-2 text-sm text-slate-200 transition-colors hover:border-sky-400/50 hover:text-white"
             >
+              <ChevronDown className="h-4 w-4 rotate-90 text-sky-400" />
               <span>Exit Rover Guard</span>
             </button>
           )}
@@ -1793,31 +1674,51 @@ export function App() {
           <button
             type="button"
             onClick={() => setSearchOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#121722] border border-white/15 text-xs text-slate-200 hover:border-[#2b8cff]/60 hover:text-white cursor-pointer shrink-0"
+            className="inline-flex items-center gap-2 lg:gap-1.5 px-3.5 py-2.5 lg:px-2.5 lg:py-1 rounded-xl lg:rounded-lg bg-[#151f3b] border border-slate-700/70 text-base lg:text-xs text-slate-100 lg:text-slate-300 hover:border-sky-400/50 hover:text-white cursor-pointer shrink-0"
             aria-label="Search scenes"
           >
-            <Search className="w-3.5 h-3.5 text-[#2b8cff]" />
-            <span className="hidden sm:inline font-medium">Search</span>
-            <kbd className="hidden md:inline-block font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-slate-400">
+            <Search className="w-5 h-5 lg:w-3.5 lg:h-3.5 text-sky-400" />
+            <span className="hidden sm:inline font-medium lg:font-normal">Search</span>
+            <kbd className="hidden md:inline-block font-mono text-xs lg:text-[10px] px-2 lg:px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 lg:text-slate-400">
               Ctrl+K
             </kbd>
           </button>
 
+          <div className="hidden xl:flex items-center gap-2 pl-2 font-mono text-[10px] text-slate-400 tabular-nums whitespace-nowrap">
+            <span>{gsdDisplay} M/PX</span>
+            <span className="text-slate-700">|</span>
+            <span className="text-sky-300 font-semibold">{filteredDetections.length} ROCKS</span>
+          </div>
+        </div>
+
+        {/* Center Brand */}
+        <div className="hidden md:flex items-center gap-2.5 lg:gap-2 text-lg lg:text-sm tracking-tight text-white font-bold lg:font-semibold whitespace-nowrap shrink-0">
+          <span className="w-8 h-8 lg:w-6 lg:h-6 rounded-xl lg:rounded-lg border border-sky-400/45 bg-sky-500/15 flex items-center justify-center">
+            <Globe className="w-5 h-5 lg:w-3.5 lg:h-3.5 text-sky-400" />
+          </span>
+          <span>
+            MoonSafe <span className="text-slate-500 font-normal">//</span>{' '}
+            <span className="text-slate-300 lg:text-slate-400 font-mono text-sm lg:text-[11px] font-normal">LRO NAC</span>
+          </span>
+        </div>
+
+        {/* Right Controls */}
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setApiModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#121722] border border-white/15 text-[11px] font-mono cursor-pointer hover:border-[#2b8cff]/60 whitespace-nowrap"
+            className="inline-flex items-center gap-2 lg:gap-1.5 px-3 py-2 lg:px-2.5 lg:py-1 rounded-xl lg:rounded-lg bg-[#151f3b] border border-slate-700/70 text-sm lg:text-[11px] font-mono cursor-pointer hover:border-sky-400/50 whitespace-nowrap"
           >
-            <span className="hidden sm:inline text-slate-400">API</span>
+            <span className="hidden sm:inline text-slate-300 lg:text-slate-400">API</span>
             <span
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+              className={`inline-flex items-center gap-1.5 lg:gap-1 px-2 lg:px-1.5 py-0.5 rounded-md lg:rounded text-xs lg:text-[10px] font-semibold ${
                 apiConnected
                   ? 'bg-emerald-500/15 text-emerald-400'
                   : 'bg-amber-500/15 text-amber-300'
               }`}
             >
               <span
-                className={`w-1.5 h-1.5 rounded-full ${
+                className={`w-2 h-2 lg:w-1.5 lg:h-1.5 rounded-full ${
                   apiConnected ? 'bg-emerald-400' : 'bg-amber-400'
                 }`}
               />
@@ -1830,62 +1731,16 @@ export function App() {
             onClick={handleExportGeoJson}
             disabled={!results && !selectedImage}
             aria-label="Export GeoJSON"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#121722] border border-white/15 text-xs font-medium text-slate-100 hover:border-[#2b8cff]/60 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-2 lg:gap-1.5 px-3 py-2 lg:px-2.5 lg:py-1 rounded-xl lg:rounded-lg bg-[#151f3b] border border-slate-700/70 text-sm lg:text-xs font-medium lg:font-normal text-slate-100 lg:text-slate-200 hover:border-sky-400/50 disabled:opacity-40 cursor-pointer whitespace-nowrap"
           >
-            <Download className="w-3.5 h-3.5 text-[#2b8cff]" />
-            <span className="hidden xl:inline">Export GeoJSON</span>
+            <Download className="w-5 h-5 lg:w-3.5 lg:h-3.5 text-sky-400" />
+            <span className="hidden lg:inline">Export GeoJSON</span>
           </button>
         </div>
       </header>
 
-      {/* Mobile Top Nav Pills (< lg) */}
       {viewMode !== 'rover_monitor' && (
-        <div className="lg:hidden shrink-0 border-b border-white/10 bg-[#080b11] px-2.5 py-2 flex flex-col gap-2 z-40">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            {TOP_MENU_ITEMS.map((item) => {
-              const isOpen = railVisible && hudTab === item.id;
-              return (
-                <button
-                  key={`mob_${item.id}`}
-                  type="button"
-                  onClick={() => handleToggleTopTab(item.id)}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                    isOpen
-                      ? 'border-[#2b8cff] bg-[#2b8cff]/20 text-[#7db8ff]'
-                      : 'border-white/12 bg-[#0d111a] text-slate-200'
-                  }`}
-                >
-                  <span>{item.label}</span>
-                  <ChevronDown className="w-3 h-3" />
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() =>
-                handleSelectViewMode(viewMode === '2d_map' ? '3d_orbit' : '2d_map')
-              }
-              className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-[#0d111a] px-2.5 py-1.5 text-xs font-semibold text-slate-200 whitespace-nowrap cursor-pointer"
-            >
-              <span>{viewMode === '2d_map' ? '3D Orbit' : '2D Map'}</span>
-            </button>
-          </div>
-          <TelemetrySceneBar
-            sceneTitle={sceneTitle}
-            selectedImage={selectedImage}
-            gsdDisplay={gsdDisplay}
-            coordsLabel={activeRegion.coordsLabel}
-            viewMode={viewMode}
-            onCycleScene={cycleScene}
-            onSelectViewMode={handleSelectViewMode}
-            variant="mobile"
-          />
-        </div>
-      )}
-
-      {/* Compact Desktop Scene Telemetry Pill Bar */}
-      {viewMode !== 'rover_monitor' && (
-        <div className="hidden lg:flex shrink-0 items-center justify-center border-b border-white/10 bg-[#07090e]/95 px-4 py-1.5 z-30">
+        <div className="hidden lg:flex shrink-0 items-center justify-center border-b border-slate-800/80 bg-[#101832]/90 px-3 py-2">
           <TelemetrySceneBar
             sceneTitle={sceneTitle}
             selectedImage={selectedImage}
@@ -1895,11 +1750,46 @@ export function App() {
             onCycleScene={cycleScene}
             onSelectViewMode={handleSelectViewMode}
             variant="desktop"
-            showSceneCycle
-            showModeTabs={false}
+            showSceneCycle={false}
+            showModeTabs
+            layers={layers}
+            onChangeLayers={handleTopLayerChange}
+            detectionCount={filteredDetections.length}
+            riskGridCount={activeGrid?.cells.length ?? 0}
+            splitCompare={splitCompare}
+            onToggleSplitCompare={handleToggleSplitCompare}
+            traverseMode={traverseMode}
+            onToggleTraverse={handleToggleTraverse}
+            crossSectionMode={crossSectionMode}
+            onToggleCrossSection={handleToggleCrossSection}
           />
         </div>
       )}
+
+      {/* Mobile Docked Scene and View Controls (< lg) */}
+      <div className="lg:hidden shrink-0 border-b border-slate-800/80 bg-[#101832]/95 px-2.5 py-2 flex flex-col gap-1.5 z-30">
+        <TelemetrySceneBar
+          sceneTitle={sceneTitle}
+          selectedImage={selectedImage}
+          gsdDisplay={gsdDisplay}
+          coordsLabel={activeRegion.coordsLabel}
+          viewMode={viewMode}
+          onCycleScene={cycleScene}
+          onSelectViewMode={handleSelectViewMode}
+          variant="mobile"
+          showModeTabs
+          layers={layers}
+          onChangeLayers={handleTopLayerChange}
+          detectionCount={filteredDetections.length}
+          riskGridCount={activeGrid?.cells.length ?? 0}
+          splitCompare={splitCompare}
+          onToggleSplitCompare={handleToggleSplitCompare}
+          traverseMode={traverseMode}
+          onToggleTraverse={handleToggleTraverse}
+          crossSectionMode={crossSectionMode}
+          onToggleCrossSection={handleToggleCrossSection}
+        />
+      </div>
 
       {/* Main Full-Viewport Orbital / Map Stage + Scrollable Mobile HUD */}
       <div className="relative flex-1 flex flex-col lg:min-h-0 w-full">
@@ -1912,13 +1802,15 @@ export function App() {
                 : 'h-[48dvh] min-h-[300px] overflow-hidden lg:h-full'
           }`}
         >
-          {/* Background Canvas Layer (100% full-viewport with zero permanent sidebar) */}
+          {/* Background Canvas Layer */}
           <div
             className={`${
               (viewMode === '2d_map' || viewMode === '3d_surface') && !selectedImage
                 ? 'relative lg:absolute lg:inset-0'
                 : 'absolute inset-0'
-            } z-0`}
+            } z-0 transition-all duration-200 ${
+              viewMode !== 'rover_monitor' && railVisible ? 'lg:pl-[516px]' : ''
+            }`}
           >
           {viewMode === '3d_orbit' && (
             <OrbitalMoonCanvas
@@ -1963,6 +1855,7 @@ export function App() {
                     onClick={() => {
                       setRailVisible(true);
                       setHudTab('input');
+                      rasterFileInputRef.current?.click();
                     }}
                     className="ms-btn-primary text-sm lg:text-xs font-semibold lg:font-medium px-5 py-3 lg:px-4 lg:py-2 rounded-xl lg:rounded-lg"
                   >
@@ -2020,13 +1913,7 @@ export function App() {
                     setInspectorSubTab('boulders');
                   }
                 }}
-                onPlaceProbe={(centerPx) =>
-                  setFootprintProbe({
-                    centerPx,
-                    diameter: selectedProfile === 'rover' ? 8 : 25,
-                    unit: 'm',
-                  })
-                }
+                onPlaceProbe={() => {}}
                 onAddTraverseWaypoint={() => {}}
                 onSelectLandingCandidate={handleSelectCandidate}
                 onSelectLandingZone={(zone) => setSelectedLandingZoneId(zone?.id ?? null)}
@@ -2071,10 +1958,7 @@ export function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setRailVisible(true);
-                      setHudTab('input');
-                    }}
+                    onClick={() => rasterFileInputRef.current?.click()}
                     className="ms-btn-secondary text-base lg:text-xs font-semibold lg:font-medium px-6 py-3.5 lg:px-4 lg:py-2 rounded-xl lg:rounded-lg"
                   >
                     Upload Image
@@ -2092,15 +1976,21 @@ export function App() {
           )}
         </div>
 
+        {/* Toggle Show HUD Button when hidden */}
+        {!railVisible && viewMode !== 'rover_monitor' && (
+          <button
+            type="button"
+            onClick={() => setRailVisible(true)}
+            className="absolute top-3 left-3 z-20 bg-[#11182e]/95 border border-[#d83933]/60 rounded-lg px-3.5 py-2 lg:px-3 lg:py-1.5 font-mono text-sm lg:text-xs text-white cursor-pointer"
+          >
+            Open workspace panel
+          </button>
+        )}
       </main>
 
-        {/* Floating Top-Anchored Glass Dropdown Drawer */}
+        {/* Floating Right Tactical Drawer (in-flow below stage on mobile, floating right rail on lg+) */}
         {railVisible && viewMode !== 'rover_monitor' && (
-          <div
-            ref={floatingDropdownRef}
-            className="absolute top-2.5 left-1/2 -translate-x-1/2 z-[620] max-w-full flex justify-center pointer-events-auto"
-          >
-            <TacticalDrawer
+          <TacticalDrawer
             hudTab={hudTab}
             onChangeHudTab={setHudTab}
             inspectorSubTab={inspectorSubTab}
@@ -2110,6 +2000,7 @@ export function App() {
               setViewMode('2d_map');
               setFitSignal((n) => n + 1);
             }}
+            onRequestUpload={() => rasterFileInputRef.current?.click()}
             sceneTitle={sceneTitle}
             sceneProduct={sceneProduct}
             gsdDisplay={gsdDisplay}
@@ -2202,23 +2093,15 @@ export function App() {
             layers={layers}
             onChangeLayers={setLayers}
             traverseMode={traverseMode}
-            onToggleTraverse={() => {
-              setTraverseMode((prev) => {
-                const next = !prev;
-                if (next) setViewMode('2d_map');
-                return next;
-              });
-            }}
+            onToggleTraverse={handleToggleTraverse}
             splitCompare={splitCompare}
-            onToggleSplitCompare={() => setSplitCompare((prev) => !prev)}
+            onToggleSplitCompare={handleToggleSplitCompare}
             crossSectionMode={crossSectionMode}
-            onToggleCrossSectionMode={() => handleSetCrossSectionMode(!crossSectionMode)}
+            onToggleCrossSectionMode={handleToggleCrossSection}
             selectedFeature={selectedFeature}
             onSelectFeature={setSelectedFeature}
             onHoverDetection={setHoveredDetectionId}
-            pulseKey={drawerPulseKey}
           />
-          </div>
         )}
       </div>
 

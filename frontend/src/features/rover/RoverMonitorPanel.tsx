@@ -280,6 +280,10 @@ export function RoverMonitorPanel({
   const lastBeepAtRef = useRef<number>(0);
   const lastAlertLogAtRef = useRef<number>(0);
   const lastHandledCommandSeqRef = useRef<number>(0);
+  const lastYawHeadingRef = useRef<number | null>(null);
+  const lastYawGyroTimeRef = useRef<number | null>(null);
+  const sensorEventSeenRef = useRef(false);
+  const yawRotationRef = useRef(0);
 
   const [monitoring, setMonitoring] = useState(false);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
@@ -298,13 +302,15 @@ export function RoverMonitorPanel({
     yawDeg: 0,
     hasRealGyro: false,
   });
-  const [zeroOffset, setZeroOffset] = useState<{ pitch: number; roll: number }>({
+  const [zeroOffset, setZeroOffset] = useState<{ pitch: number; roll: number; yaw: number }>({
     pitch: 0,
     roll: 0,
+    yaw: 0,
   });
   const [simMode, setSimMode] = useState(false);
   const [simPitch, setSimPitch] = useState(0);
   const [simRoll, setSimRoll] = useState(0);
+  const [simYaw, setSimYaw] = useState(0);
 
   const [potholeResult, setPotholeResult] = useState<PotholeDetectionResult>({
     score: 0,
@@ -345,6 +351,10 @@ export function RoverMonitorPanel({
     () => normalizeAngle180(simMode ? simRoll : rawTelemetry.rollDeg - zeroOffset.roll),
     [simMode, simRoll, rawTelemetry.rollDeg, zeroOffset.roll],
   );
+  const localYawRotation = useMemo(
+    () => (simMode ? simYaw : rawTelemetry.yawDeg - zeroOffset.yaw),
+    [simMode, simYaw, rawTelemetry.yawDeg, zeroOffset.yaw],
+  );
   const localTotalTilt = useMemo(
     () => Math.hypot(localPitch, localRoll),
     [localPitch, localRoll],
@@ -355,7 +365,7 @@ export function RoverMonitorPanel({
   const displayRoll =
     role === 'laptop_monitor' ? (remoteSession?.roll_deg ?? 0) : localRoll;
   const displayYaw =
-    role === 'laptop_monitor' ? (remoteSession?.yaw_deg ?? 0) : rawTelemetry.yawDeg;
+    role === 'laptop_monitor' ? (remoteSession?.yaw_deg ?? 0) : localYawRotation;
   const totalTiltDeg =
     role === 'laptop_monitor' ? (remoteSession?.total_tilt_deg ?? 0) : localTotalTilt;
   const displayPotholeScore =
@@ -516,6 +526,15 @@ export function RoverMonitorPanel({
   const startSensors = useCallback(async () => {
     setCameraError(null);
     setGyroError(null);
+    lastYawHeadingRef.current = null;
+    lastYawGyroTimeRef.current = null;
+    sensorEventSeenRef.current = false;
+    setRawTelemetry((prev) => ({ ...prev, hasRealGyro: false }));
+
+    if (!window.isSecureContext) {
+      setGyroError('Phone motion sensors require HTTPS or localhost. Open Guard Live using the secure MoonSafe URL.');
+      return;
+    }
 
     try {
       const AudioCtor =
@@ -527,17 +546,37 @@ export function RoverMonitorPanel({
       // Non-fatal
     }
 
+    const permissionRequests: Array<Promise<'granted' | 'denied'>> = [];
     const OrientationCtor = window.DeviceOrientationEvent as unknown as {
       requestPermission?: () => Promise<'granted' | 'denied'>;
     };
     if (OrientationCtor && typeof OrientationCtor.requestPermission === 'function') {
       try {
-        const perm = await OrientationCtor.requestPermission();
-        if (perm !== 'granted') {
-          setGyroError('Gyroscope permission denied on iOS. Tap "Start Mobile Sensors" to allow.');
+        permissionRequests.push(OrientationCtor.requestPermission());
+      } catch {
+        setGyroError('Allow motion and orientation access in your browser settings, then start sensors again.');
+      }
+    }
+    const MotionCtor = window.DeviceMotionEvent as unknown as {
+      requestPermission?: () => Promise<'granted' | 'denied'>;
+    };
+    if (MotionCtor && typeof MotionCtor.requestPermission === 'function') {
+      try {
+        // iOS Safari gates DeviceMotion rotation-rate data separately from
+        // DeviceOrientation. Request both directly from the user tap.
+        permissionRequests.push(MotionCtor.requestPermission());
+      } catch {
+        setGyroError('Allow motion and orientation access in your browser settings, then start sensors again.');
+      }
+    }
+    if (permissionRequests.length > 0) {
+      try {
+        const permissions = await Promise.all(permissionRequests);
+        if (permissions.some((permission) => permission !== 'granted')) {
+          setGyroError('Allow both Motion and Orientation access, then tap "Start Mobile Sensors" again.');
         }
       } catch {
-        setGyroError('Tap "Start Mobile Sensors" on your phone to unlock iOS gyroscope access.');
+        setGyroError('Motion access was not granted. Allow motion and orientation in browser settings, then retry.');
       }
     }
 
@@ -576,6 +615,15 @@ export function RoverMonitorPanel({
   useEffect(() => {
     if (role !== 'mobile_rover' || autoStartedRef.current) return;
     autoStartedRef.current = true;
+    const OrientationCtor = window.DeviceOrientationEvent as unknown as {
+      requestPermission?: () => Promise<'granted' | 'denied'>;
+    };
+    const MotionCtor = window.DeviceMotionEvent as unknown as {
+      requestPermission?: () => Promise<'granted' | 'denied'>;
+    };
+    // iOS requires these prompts to happen inside a user gesture. Wait for the
+    // explicit Start button rather than silently starting and losing permission.
+    if (OrientationCtor?.requestPermission || MotionCtor?.requestPermission) return;
     void startSensors();
   }, [role, startSensors]);
 
@@ -591,17 +639,64 @@ export function RoverMonitorPanel({
     if (role !== 'mobile_rover' || !monitoring) return;
 
     const handleOrientation = (event: DeviceOrientationEvent) => {
-      if (event.beta === null && event.gamma === null) return;
-      setRawTelemetry({
-        pitchDeg: event.beta ?? 0,
-        rollDeg: event.gamma ?? 0,
-        yawDeg: event.alpha ?? 0,
+      if (event.alpha === null && event.beta === null && event.gamma === null) return;
+      sensorEventSeenRef.current = true;
+      setGyroError(null);
+
+      // Alpha is a heading fallback for devices without usable angular-rate
+      // data. Prefer gyro integration below: alpha often measures pitch/roll
+      // coupling instead of a full rover-like turn when a phone is held upright.
+      const now = performance.now();
+      const hasRecentYawGyro =
+        lastYawGyroTimeRef.current !== null && now - lastYawGyroTimeRef.current < 500;
+      if (!hasRecentYawGyro && event.alpha !== null) {
+        const heading = ((event.alpha % 360) + 360) % 360;
+        const previousHeading = lastYawHeadingRef.current;
+        if (previousHeading !== null) {
+          // Unwrap the 0°/360° boundary so a complete turn reads as 360°, not 0°.
+          yawRotationRef.current += normalizeAngle180(heading - previousHeading);
+        }
+        lastYawHeadingRef.current = heading;
+      }
+
+      setRawTelemetry((prev) => ({
+        pitchDeg: event.beta ?? prev.pitchDeg,
+        rollDeg: event.gamma ?? prev.rollDeg,
+        yawDeg: yawRotationRef.current,
         hasRealGyro: true,
-      });
+      }));
     };
 
     const handleMotion = (event: DeviceMotionEvent) => {
+      sensorEventSeenRef.current = true;
+      setGyroError(null);
       const g = event.accelerationIncludingGravity;
+      const rate = event.rotationRate;
+      if (
+        g && g.x !== null && g.y !== null && g.z !== null &&
+        rate && [rate.alpha, rate.beta, rate.gamma].some((axisRate) => Number.isFinite(axisRate))
+      ) {
+        const gravityMagnitude = Math.hypot(g.x, g.y, g.z);
+        if (gravityMagnitude > 3 && gravityMagnitude < 20) {
+          // DeviceMotion rotationRate maps alpha/beta/gamma to device X/Y/Z.
+          // Project the angular velocity onto gravity so
+          // spins around world-up are tracked regardless of how the phone is held.
+          const verticalRateDegPerSec =
+            ((rate.alpha ?? 0) * g.x + (rate.beta ?? 0) * g.y + (rate.gamma ?? 0) * g.z) /
+            gravityMagnitude;
+          const now = Number.isFinite(event.timeStamp) ? event.timeStamp : performance.now();
+          const previousTime = lastYawGyroTimeRef.current;
+          lastYawGyroTimeRef.current = now;
+          if (previousTime !== null) {
+            const deltaSec = (now - previousTime) / 1000;
+            if (deltaSec > 0 && deltaSec <= 0.25 && Number.isFinite(verticalRateDegPerSec)) {
+              yawRotationRef.current += verticalRateDegPerSec * deltaSec;
+            }
+          }
+          setRawTelemetry((prev) => ({ ...prev, yawDeg: yawRotationRef.current, hasRealGyro: true }));
+        }
+      }
+
       if (!g || g.x === null || g.y === null || g.z === null) return;
       setRawTelemetry((prev) => {
         if (prev.hasRealGyro) return prev;
@@ -613,7 +708,13 @@ export function RoverMonitorPanel({
 
     window.addEventListener('deviceorientation', handleOrientation);
     window.addEventListener('devicemotion', handleMotion);
+    const noSensorTimer = window.setTimeout(() => {
+      if (!sensorEventSeenRef.current) {
+        setGyroError('No phone motion data received. Check HTTPS and allow Motion and Orientation permissions for MoonSafe.');
+      }
+    }, 2500);
     return () => {
+      window.clearTimeout(noSensorTimer);
       window.removeEventListener('deviceorientation', handleOrientation);
       window.removeEventListener('devicemotion', handleMotion);
     };
@@ -920,9 +1021,14 @@ export function RoverMonitorPanel({
   }
 
   function handleZeroGyro() {
-    setZeroOffset({ pitch: rawTelemetry.pitchDeg, roll: rawTelemetry.rollDeg });
+    setZeroOffset({
+      pitch: rawTelemetry.pitchDeg,
+      roll: rawTelemetry.rollDeg,
+      yaw: rawTelemetry.yawDeg,
+    });
     setSimPitch(0);
     setSimRoll(0);
+    setSimYaw(0);
   }
 
   function handleCopyMobileLink() {
@@ -1383,7 +1489,7 @@ export function RoverMonitorPanel({
               </div>
 
               {/* Numeric Pitch / Roll / Limit Readouts */}
-              <div className="grid grid-cols-3 gap-2 font-mono text-center">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-center">
                 <div className="ms-well p-2">
                   <div className="text-[10px] text-slate-400">PITCH</div>
                   <div className="text-sm font-bold text-slate-100 tabular-nums mt-0.5">
@@ -1395,6 +1501,13 @@ export function RoverMonitorPanel({
                   <div className="text-sm font-bold text-slate-100 tabular-nums mt-0.5">
                     {displayRoll.toFixed(1)}°
                   </div>
+                </div>
+                <div className="ms-well p-2">
+                  <div className="text-[10px] text-slate-400">360° YAW ROTATION</div>
+                  <div className="text-sm font-bold text-sky-200 tabular-nums mt-0.5">
+                    {displayYaw > 0 ? '+' : ''}{displayYaw.toFixed(1)}°
+                  </div>
+                  <div className="mt-0.5 text-[9px] text-slate-500">Rotation around gravity axis</div>
                 </div>
                 <div className="ms-well p-2">
                   <div className="text-[10px] text-slate-400">LIMIT</div>
@@ -1439,7 +1552,7 @@ export function RoverMonitorPanel({
 
               {role === 'mobile_rover' && simMode && (
                 <div className="ms-well p-2.5 flex flex-col gap-2 text-[11px] font-mono text-sky-200 border border-sky-500/30">
-                  <div className="text-[10px] text-sky-400">TILT SIMULATOR</div>
+                  <div className="text-[10px] text-sky-400">ATTITUDE SIMULATOR</div>
                   <label className="flex items-center justify-between gap-2">
                     <span>Pitch ({simPitch}°)</span>
                     <input
@@ -1462,6 +1575,17 @@ export function RoverMonitorPanel({
                       className="w-36 accent-sky-400"
                     />
                   </label>
+                  <label className="flex items-center justify-between gap-2">
+                    <span>Yaw / turn ({simYaw}°)</span>
+                    <input
+                      type="range"
+                      min={-720}
+                      max={720}
+                      value={simYaw}
+                      onChange={(e) => setSimYaw(Number(e.target.value))}
+                      className="w-36 accent-sky-400"
+                    />
+                  </label>
                 </div>
               )}
 
@@ -1478,7 +1602,10 @@ export function RoverMonitorPanel({
                         ? 'Live Device Gyroscope'
                         : 'Waiting for motion events'}
                 </span>
-                <span>Heading {displayYaw.toFixed(0)}°</span>
+                <span>
+                  {displayYaw > 0 ? 'Right' : displayYaw < 0 ? 'Left' : 'Centered'} ·{' '}
+                  {Math.floor(Math.abs(displayYaw) / 360)} full 360° turns
+                </span>
               </div>
             </div>
 

@@ -16,6 +16,7 @@ GEMINI_JOB_TIMEOUT_S = 4.0
 DEFAULT_FAST_GEMINI_MODEL = "gemini-2.5-flash-lite"
 
 from moonsafe.geo import GeoConfig
+from moonsafe.ingest.lunar_validation import LunarNACValidationError, validate_lroc_nac_raster
 
 from .adapters import (
     DefaultDetectorAdapter,
@@ -25,7 +26,7 @@ from .adapters import (
     LandingAdvisorPort,
     RiskGridPort,
 )
-from .errors import JobNotReadyError, MoonSafeAPIError, UnavailableGeoreferencingError
+from .errors import JobNotReadyError, MoonSafeAPIError, UnsupportedImageryError, UnavailableGeoreferencingError
 from .schemas import (
     CreateJobRequest,
     LandingAdvisoryRequest,
@@ -170,6 +171,14 @@ class JobRunner:
     ) -> dict[str, Any]:
         image: StoredImage = self.store.get_image(request.image_id)
         metadata = image.metadata
+
+        # The trained detector is only intended for LRO LROC NAC panchromatic
+        # imagery. Reject unrelated photos before checking/starting inference.
+        if isinstance(self.detector, DefaultDetectorAdapter):
+            try:
+                validate_lroc_nac_raster(image.image_path, metadata)
+            except LunarNACValidationError as exc:
+                raise UnsupportedImageryError(str(exc), details={"image_id": request.image_id}) from exc
 
         has_georef = (
             metadata.get("coordinate_frame") == "lunar_local_m"

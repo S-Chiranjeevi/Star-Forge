@@ -6,6 +6,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -613,18 +614,46 @@ def resolve_calibrated_confidence_threshold(weights_path: str | Path | None) -> 
 
 
 def warmup_model(weights_path: str | Path) -> bool:
-    """Pre-load YOLO weights and run a tiny dummy pass so the first scan is instant."""
+    """Pre-load YOLO weights and warm the production inference size before readiness."""
     path = Path(weights_path)
     if not path.is_file():
         return False
     predictor = _UltralyticsTilePredictor(path)
     model = predictor._load()
     try:
-        dummy = np.zeros((64, 64, 3), dtype=np.uint8)
-        model.predict(source=dummy, imgsz=320, conf=0.5, verbose=False, device="cpu")
+        dummy = np.zeros((640, 640, 3), dtype=np.uint8)
+        model.predict(source=dummy, imgsz=800, conf=0.5, verbose=False, device="cpu")
     except Exception:
         pass
     return True
+
+
+_ROBOFLOW_WEIGHTS_PATH = Path(__file__).resolve().parents[2] / "models" / "moonsafe-yolov8n-roboflow-crater-boulder.pt"
+_LROC_NAC_ID_RE = re.compile(r"(?<![A-Z0-9])M1\d{8,9}(?:LR|L|R)(?:[EC])?(?![A-Z0-9])", re.IGNORECASE)
+
+
+def select_weights_for_image(image_metadata: Mapping[str, Any] | None) -> Path | None:
+    """Auto-select Model B for non-NAC / coarse-GSD imagery when available; otherwise use default Model A."""
+    if not image_metadata or not _ROBOFLOW_WEIGHTS_PATH.exists():
+        return None
+    sensor = str(
+        image_metadata.get("sensor")
+        or image_metadata.get("instrument")
+        or image_metadata.get("source")
+        or ""
+    ).strip().lower()
+    if sensor and "nac" not in sensor and "lro" not in sensor:
+        return _ROBOFLOW_WEIGHTS_PATH
+    gsd = image_metadata.get("gsd_m_per_px") or image_metadata.get("gsd_x_m_per_px")
+    try:
+        if gsd is not None and float(gsd) > 1.0:
+            return _ROBOFLOW_WEIGHTS_PATH
+    except (TypeError, ValueError):
+        pass
+    source_id = str(image_metadata.get("source_image_id") or image_metadata.get("image_id") or "").strip()
+    if source_id and not _LROC_NAC_ID_RE.search(source_id):
+        return _ROBOFLOW_WEIGHTS_PATH
+    return None
 
 
 def detect_boulders(
@@ -638,6 +667,10 @@ def detect_boulders(
     opts = dict(options or {})
     if weights_path is not None:
         opts.setdefault("weights_path", weights_path)
+    elif "weights_path" not in opts:
+        auto_weights = select_weights_for_image(image_metadata)
+        if auto_weights is not None:
+            opts["weights_path"] = auto_weights
     if opts.get("confidence_threshold") is None:
         calibrated = resolve_calibrated_confidence_threshold(opts.get("weights_path"))
         opts["confidence_threshold"] = calibrated if calibrated is not None else 0.25

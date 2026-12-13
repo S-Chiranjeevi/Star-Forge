@@ -34,3 +34,14 @@ for API screening (`screening_only: true`).
 - The model predicts boulder bounding boxes in image pixels. Metric size and
   lunar coordinates remain unavailable whenever image scale or a valid
   `image_to_lunar` transform is absent (`screening_only: true`).
+
+
+## Optional Crater + Boulder Model (`moonsafe-yolov8n-roboflow-crater-boulder.pt`)
+
+- **Dataset:** Roboflow Universe `moondetectionproject/moon-crater-boulder-detection-qyfvu` (v1, MIT license, `nc=1`, `names=['0']` -> `boulder`).
+- **Role:** General crater + boulder detection on Roboflow-style orbiter imagery. **Model A (`moonsafe-yolov8n-lunar-100pct-v2.pt`) remains the default** for LRO NAC boulder-only hazard mapping.
+- **Test Evaluation (Roboflow `test` split, 369 images, 25,806 boxes, `imgsz=640`):**
+  - `mAP@0.5`: `0.6985`
+  - `mAP@0.5:0.95`: `0.4131`
+  - `Precision`: `0.6817`
+  - `Recall`: `0.6352`

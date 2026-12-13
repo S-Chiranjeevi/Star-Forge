@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -182,7 +183,9 @@ def create_app(
                 except Exception:
                     pass
 
-            threading.Thread(target=_warmup, name="moonsafe-warmup", daemon=True).start()
+            # Finish model loading before reporting ready so the first user scan
+            # doesn't compete with a background warmup on the CPU.
+            await asyncio.to_thread(_warmup)
         try:
             yield
         finally:

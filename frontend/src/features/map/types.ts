@@ -91,6 +91,8 @@ export interface ThresholdRecalcPayload {
     unsafe_boulder_size_m: number;
     caution_boulder_count: number;
     unsafe_boulder_count: number;
+    caution_density_per_100m2?: number;
+    unsafe_density_per_100m2?: number;
     min_valid_coverage: number;
     min_detection_confidence?: number;
   };

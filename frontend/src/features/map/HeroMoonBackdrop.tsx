@@ -342,7 +342,7 @@ function HeroMoonSphere() {
 export function HeroMoonBackdrop() {
   return (
     <div
-      className="pointer-events-none absolute left-1/2 top-[35%] lg:top-[34%] -translate-x-1/2 -translate-y-1/2 z-10 w-[min(86vw,500px)] h-[min(86vw,500px)] lg:w-[min(56vw,350px)] lg:h-[min(56vw,350px)]"
+      className="pointer-events-none absolute left-1/2 top-[35%] lg:top-[34%] -translate-x-1/2 -translate-y-1/2 z-10 w-[min(86vw,500px)] h-[min(86vw,500px)] lg:w-[min(62vw,440px)] lg:h-[min(62vw,440px)]"
       aria-hidden="true"
     >
       {/* Tight sapphire-silver eclipse mask only around the orb core so rising fingers remain visible */}
