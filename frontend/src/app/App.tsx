@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ApiError,
   cancelJob,
   downscaleRasterFile,
   getApiBaseUrl,
@@ -435,42 +436,46 @@ export function App() {
   }, [selectedProfile]);
 
   const fetchResults = useCallback(async (jobId: string, showVerdict = false) => {
-    const rawPayload = await getJobResults(jobId);
-    const payload: JobResultsResponse = {
-      ...rawPayload,
-      status_message: rawPayload.status_message || 'YOLOv8n Backend Complete',
-    };
-    setResults(payload);
-    setViewMode('2d_map');
-    setFitSignal((n) => n + 1);
-    if (window.innerWidth < 1024) setRailVisible(false);
-    if (payload.risk_grid && payload.risk_grid.cells.length > 0) {
-      const imgId = payload.image_id ?? payload.risk_grid.image_id ?? selectedImageIdRef.current;
-      const matchedImage = imagesRef.current.find((i) => i.image_id === imgId) ?? null;
-      const profile = payload.risk_grid.threshold_profile ?? selectedProfileRef.current;
-      const fallbackThresholds: ThresholdConfig =
-        ILLUSTRATIVE_PROFILES[profile]?.defaults ?? ILLUSTRATIVE_PROFILES.lander.defaults;
-      const effectiveThresholds = payload.thresholds ?? fallbackThresholds;
-      setOverrideGrid(
-        recalculateRiskGridWithBoxOverlap(
-          payload.risk_grid,
-          payload.detections ?? [],
-          effectiveThresholds,
-          profile,
-          matchedImage,
-        ),
-      );
-    } else {
-      setOverrideGrid(null);
-    }
-    setLandingAdviceOverride(null);
-    if (payload.landing_advice?.joint_winner_id) {
-      setSelectedCandidateId(payload.landing_advice.joint_winner_id);
-    }
-    if (showVerdict) {
-      setHudTab('overview');
-      setVerdictDismissed(false);
-      setVerdictNonce((n) => n + 1);
+    try {
+      const rawPayload = await getJobResults(jobId);
+      const payload: JobResultsResponse = {
+        ...rawPayload,
+        status_message: rawPayload.status_message || 'YOLOv8n Backend Complete',
+      };
+      setResults(payload);
+      setViewMode('2d_map');
+      setFitSignal((n) => n + 1);
+      if (window.innerWidth < 1024) setRailVisible(false);
+      if (payload.risk_grid && payload.risk_grid.cells.length > 0) {
+        const imgId = payload.image_id ?? payload.risk_grid.image_id ?? selectedImageIdRef.current;
+        const matchedImage = imagesRef.current.find((i) => i.image_id === imgId) ?? null;
+        const profile = payload.risk_grid.threshold_profile ?? selectedProfileRef.current;
+        const fallbackThresholds: ThresholdConfig =
+          ILLUSTRATIVE_PROFILES[profile]?.defaults ?? ILLUSTRATIVE_PROFILES.lander.defaults;
+        const effectiveThresholds = payload.thresholds ?? fallbackThresholds;
+        setOverrideGrid(
+          recalculateRiskGridWithBoxOverlap(
+            payload.risk_grid,
+            payload.detections ?? [],
+            effectiveThresholds,
+            profile,
+            matchedImage,
+          ),
+        );
+      } else {
+        setOverrideGrid(null);
+      }
+      setLandingAdviceOverride(null);
+      if (payload.landing_advice?.joint_winner_id) {
+        setSelectedCandidateId(payload.landing_advice.joint_winner_id);
+      }
+      if (showVerdict) {
+        setHudTab('overview');
+        setVerdictDismissed(false);
+        setVerdictNonce((n) => n + 1);
+      }
+    } catch (err) {
+      setJobError(err instanceof ApiError ? err.message : 'Failed to load job results.');
     }
   }, []);
 
