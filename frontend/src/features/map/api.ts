@@ -8,6 +8,29 @@ import type {
   ThresholdRecommendResponse,
 } from './types';
 
+const DEFAULT_MAP_API_TIMEOUT_MS = 2500;
+const LANDING_ADVICE_TIMEOUT_MS = 4500;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = DEFAULT_MAP_API_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const externalSignal = init.signal;
+  if (externalSignal?.aborted) controller.abort(externalSignal.reason);
+  const onAbort = () => controller.abort(externalSignal?.reason);
+  externalSignal?.addEventListener('abort', onAbort, { once: true });
+  const timer =
+    typeof window !== 'undefined' ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onAbort);
+  }
+}
+
 /**
  * Recalculate RiskGrid thresholds without rerunning YOLO detection.
  * Tries `/api/v1/jobs/{id}/thresholds` and `/api/jobs/{id}/thresholds`
@@ -17,6 +40,7 @@ async function requestWithPrefixFallback<T>(
   subpath: string,
   init: RequestInit,
   apiBase?: string,
+  timeoutMs = DEFAULT_MAP_API_TIMEOUT_MS,
 ): Promise<T> {
   const origin = getConfiguredApiOrigin();
   const baseFromArg = apiBase ? apiBase.replace(/\/+$/, '') : '';
@@ -29,7 +53,7 @@ async function requestWithPrefixFallback<T>(
 
   let lastMessage = 'API request failed';
   for (let i = 0; i < candidates.length; i += 1) {
-    const response = await fetch(candidates[i], init);
+    const response = await fetchWithTimeout(candidates[i], init, timeoutMs);
     const body = await response.json().catch(() => null);
     if (response.status === 404 && i < candidates.length - 1) {
       continue;
@@ -113,6 +137,7 @@ export async function requestLandingAdvice(
       signal,
     },
     apiBase,
+    LANDING_ADVICE_TIMEOUT_MS,
   );
 }
 
@@ -135,5 +160,6 @@ export async function recommendVehicleThresholds(
       signal,
     },
     apiBase,
+    LANDING_ADVICE_TIMEOUT_MS,
   );
 }

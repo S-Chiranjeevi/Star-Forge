@@ -68,3 +68,33 @@ test('runClientSideScreening runs end-to-end offline and returns Client CV Scree
   assert.ok(results.detections.length > 0);
   assert.ok(results.risk_grid.cells.length > 0);
 });
+
+test('buildClientRiskGrid defaults missing coverage on valid rasters to valid safe/caution/unsafe cells while keeping partial uncertain', () => {
+  const rgba = generateSampleLunarRgba('mare_tranquillitatis', 800, 600);
+  const dets = detectBouldersFromRgba(rgba, 800, 600, {
+    imageId: 'no_manifest_sample',
+    targetWidthPx: 800,
+    targetHeightPx: 600,
+    gsdMPerPx: 0.5,
+    confidenceThreshold: 0.3,
+  });
+
+  const missingMeta: ImageMetadata = {
+    ...SAMPLE_META,
+    image_id: 'no_manifest_sample',
+    coverage: 'missing',
+    gsd_x_m_per_px: null,
+    gsd_y_m_per_px: null,
+  };
+  const validGrid = buildClientRiskGrid(missingMeta, dets, 'lander');
+  assert.ok(validGrid.cells.some((c) => c.class === 'safe'));
+  assert.ok(validGrid.cells.some((c) => c.class === 'caution'));
+  assert.ok(validGrid.cells.some((c) => c.class === 'unsafe'));
+  assert.equal(
+    validGrid.cells.some((c) => c.class === 'uncertain'),
+    false,
+  );
+
+  const partialGrid = buildClientRiskGrid({ ...SAMPLE_META, coverage: 'partial' }, dets, 'lander');
+  assert.ok(partialGrid.cells.every((c) => c.class === 'uncertain'));
+});
