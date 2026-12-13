@@ -6,7 +6,6 @@ import {
   ChevronDown,
   Download,
   Globe,
-  Map as MapIcon,
   MapPin,
   Mountain,
   Search,
@@ -30,8 +29,9 @@ import {
 import { ApiConfigModal } from './components/ApiConfigModal';
 import { CameraCaptureModal } from './components/CameraCaptureModal';
 import { CoverHeroPage } from './components/CoverHeroPage';
+import { SolarSystemBackdrop } from './components/SolarSystemBackdrop';
 import { TacticalDrawer, type HudTab, type InspectorSubTab } from './components/TacticalDrawer';
-import { TelemetrySceneBar } from './components/WorkbenchToolbars';
+import { TelemetrySceneBar, type WorkbenchViewMode } from './components/WorkbenchToolbars';
 import {
   buildClientFallbackLandingAdvice,
   computeDivertCorridors,
@@ -81,7 +81,7 @@ const RoverMonitorPanel = lazy(() =>
   import('../features/rover/RoverMonitorPanel').then((m) => ({ default: m.RoverMonitorPanel })),
 );
 
-type ViewMode = '3d_orbit' | '3d_surface' | '2d_map' | 'rover_monitor';
+type ViewMode = WorkbenchViewMode;
 
 interface StoredManifestTemplate {
   gsd_x_m_per_px: number | null;
@@ -1928,6 +1928,22 @@ export function App() {
               viewMode !== 'rover_monitor' && railVisible ? 'lg:pl-[516px]' : ''
             }`}
           >
+          {viewMode === 'solar_system' && (
+            <SolarSystemBackdrop
+              interactive
+              showHud
+              hasActiveScene={Boolean(selectedImage)}
+              onEnterLunarScreening={() => {
+                if (selectedImage) {
+                  setViewMode('2d_map');
+                  setFitSignal((n) => n + 1);
+                } else {
+                  void handleRunCollectiveScan();
+                }
+              }}
+            />
+          )}
+
           {viewMode === '3d_orbit' && (
             <OrbitalMoonCanvas
               pins={orbitalPins}
@@ -2053,41 +2069,8 @@ export function App() {
           )}
 
           {viewMode === '2d_map' && !selectedImage && (
-            <div className="w-full h-full flex items-center justify-center p-4">
-              <div className="ms-panel max-w-md w-full p-6 lg:p-5 flex flex-col items-center text-center gap-4 lg:gap-3 shadow-xl rounded-2xl lg:rounded-xl">
-                <span className="w-16 h-16 lg:w-11 lg:h-11 rounded-2xl lg:rounded-xl bg-sky-500/15 border border-sky-400/35 flex items-center justify-center">
-                  <MapIcon className="w-8 h-8 lg:w-5 lg:h-5 text-sky-300" />
-                </span>
-                <div>
-                  <h3 className="text-xl lg:text-sm font-semibold text-white">Ready to Screen Lunar Terrain</h3>
-                  <p className="text-sm sm:text-base lg:text-xs text-slate-300 lg:text-slate-400 mt-1.5 lg:mt-1 leading-relaxed">
-                    Upload a lunar NAC image in the INPUT panel to detect boulders and map safe landing zones.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center justify-center gap-3 lg:gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleRunCollectiveScan()}
-                    className="ms-btn-primary text-base lg:text-xs font-semibold lg:font-medium px-6 py-3.5 lg:px-4 lg:py-2 rounded-xl lg:rounded-lg"
-                  >
-                    Run Sample Screening
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => rasterFileInputRef.current?.click()}
-                    className="ms-btn-secondary text-base lg:text-xs font-semibold lg:font-medium px-6 py-3.5 lg:px-4 lg:py-2 rounded-xl lg:rounded-lg"
-                  >
-                    Upload Image
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCameraOpen(true)}
-                    className="ms-btn-secondary text-base lg:text-xs font-medium px-6 py-3.5 lg:px-4 lg:py-2 rounded-xl lg:rounded-lg"
-                  >
-                    Use Camera
-                  </button>
-                </div>
-              </div>
+            <div className="relative w-full h-full min-h-[460px] overflow-hidden">
+              <SolarSystemBackdrop showHud />
             </div>
           )}
         </div>
