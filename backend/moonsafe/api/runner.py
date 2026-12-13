@@ -172,8 +172,8 @@ class JobRunner:
         image: StoredImage = self.store.get_image(request.image_id)
         metadata = image.metadata
 
-        # The trained detector is only intended for LRO LROC NAC panchromatic
-        # imagery. Reject unrelated photos before checking/starting inference.
+        # The detector expects monochrome lunar surface imagery. Reject unreadable
+        # or strongly colorized photos before checking/starting inference.
         if isinstance(self.detector, DefaultDetectorAdapter):
             try:
                 validate_lroc_nac_raster(image.image_path, metadata)
