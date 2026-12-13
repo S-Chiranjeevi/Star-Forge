@@ -6,6 +6,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -628,6 +629,7 @@ def warmup_model(weights_path: str | Path) -> bool:
 
 
 _ROBOFLOW_WEIGHTS_PATH = Path(__file__).resolve().parents[2] / "models" / "moonsafe-yolov8n-roboflow-crater-boulder.pt"
+_LROC_NAC_ID_RE = re.compile(r"(?<![A-Z0-9])M1\d{8,9}(?:LR|L|R)(?:[EC])?(?![A-Z0-9])", re.IGNORECASE)
 
 
 def select_weights_for_image(image_metadata: Mapping[str, Any] | None) -> Path | None:
@@ -648,6 +650,9 @@ def select_weights_for_image(image_metadata: Mapping[str, Any] | None) -> Path |
             return _ROBOFLOW_WEIGHTS_PATH
     except (TypeError, ValueError):
         pass
+    source_id = str(image_metadata.get("source_image_id") or image_metadata.get("image_id") or "").strip()
+    if source_id and not _LROC_NAC_ID_RE.search(source_id):
+        return _ROBOFLOW_WEIGHTS_PATH
     return None
 
 

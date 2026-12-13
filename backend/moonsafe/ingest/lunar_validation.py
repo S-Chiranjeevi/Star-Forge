@@ -29,15 +29,7 @@ def has_lroc_nac_product_id(value: Any) -> bool:
 
 
 def validate_lroc_nac_raster(image_path: str | Path, metadata: Mapping[str, Any]) -> None:
-    """Reject inputs outside the model's LRO NAC product-ID and panchromatic domain."""
-    source_id = metadata.get("source_image_id") or metadata.get("image_id")
-    if not has_lroc_nac_product_id(source_id):
-        raise LunarNACValidationError(
-            "MoonSafe boulder screening accepts LRO LROC NAC scenes only. "
-            "The source ID must contain an LROC NAC product ID (for example, M168041107LR). "
-            "Use an official LROC NAC browse image and its product ID."
-        )
-
+    """Validate raster readability and reject strongly colorized non-lunar photos."""
     try:
         from PIL import Image, ImageChops, ImageStat
 
@@ -51,14 +43,13 @@ def validate_lroc_nac_raster(image_path: str | Path, metadata: Mapping[str, Any]
             ) / 3.0
     except Exception as exc:
         raise LunarNACValidationError(
-            "MoonSafe could not validate the image as a monochrome LRO NAC raster."
+            "MoonSafe could not validate the image as a readable lunar raster."
         ) from exc
 
-    # LROC NAC is a panchromatic instrument. This catches color photographs
-    # (including the fruit photo that triggered the false detections) while
-    # allowing normal JPEG noise in grayscale browse imagery.
-    if channel_spread > 6.0:
+    # Reject strongly colorized non-lunar photographs while allowing monochrome
+    # LRO NAC and slightly tinted general orbiter lunar imagery.
+    if channel_spread > 15.0:
         raise LunarNACValidationError(
-            "This image is strongly colorized. LRO LROC NAC screening requires a "
-            "monochrome/panchromatic NAC image; no boulder detections were run."
+            "This image is strongly colorized. Lunar boulder screening requires a "
+            "monochrome/panchromatic lunar surface image; no boulder detections were run."
         )
