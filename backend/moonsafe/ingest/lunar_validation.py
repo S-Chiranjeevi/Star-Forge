@@ -1,12 +1,7 @@
-"""Strict input checks for the LRO LROC NAC boulder screening model.
-
-These checks reject obvious non-NAC uploads before inference. They are not a
-cryptographic provenance system: a user can still falsify a product identifier.
-"""
+"""Input checks for monochrome lunar surface screening imagery."""
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -15,21 +10,8 @@ class LunarNACValidationError(ValueError):
     """Raised when an image does not meet MoonSafe's LRO NAC input contract."""
 
 
-# LROC NAC image IDs use M + 9/10 MET digits + camera side (L/R); PDS EDR/CDR
-# product IDs may append E/C. Optional filename suffixes are allowed after it.
-_LROC_NAC_PRODUCT_ID = re.compile(
-    r"(?<![A-Z0-9])M1\d{8,9}(?:LR|L|R)(?:[EC])?(?![A-Z0-9])",
-    re.IGNORECASE,
-)
-
-
-def has_lroc_nac_product_id(value: Any) -> bool:
-    """Return whether a source ID contains the expected LROC NAC product form."""
-    return isinstance(value, str) and _LROC_NAC_PRODUCT_ID.search(value.strip()) is not None
-
-
-def validate_lroc_nac_raster(image_path: str | Path, metadata: Mapping[str, Any]) -> None:
-    """Validate raster readability and reject strongly colorized non-lunar photos."""
+def validate_lroc_nac_raster(image_path: str | Path, _metadata: Mapping[str, Any]) -> None:
+    """Reject unreadable or strongly colorized imagery before boulder inference."""
     try:
         from PIL import Image, ImageChops, ImageStat
 
@@ -43,7 +25,7 @@ def validate_lroc_nac_raster(image_path: str | Path, metadata: Mapping[str, Any]
             ) / 3.0
     except Exception as exc:
         raise LunarNACValidationError(
-            "MoonSafe could not validate the image as a readable lunar raster."
+            "MoonSafe could not validate the image as a monochrome LRO NAC raster."
         ) from exc
 
     # Reject strongly colorized non-lunar photographs while allowing monochrome
