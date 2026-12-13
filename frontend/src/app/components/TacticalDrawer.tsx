@@ -542,6 +542,21 @@ export function TacticalDrawer({
             </div>
 
             {/* Live Job / Collective Status */}
+            {(results?.status_message || activeJob?.status_message) && (
+              <div
+                className={`rounded-[4px] border px-2.5 py-1.5 font-mono text-[10px] font-semibold flex items-center justify-between gap-2 ${
+                  (results?.status_message ?? activeJob?.status_message ?? '').includes('Client CV')
+                    ? 'border-sky-400/45 bg-sky-500/12 text-sky-200'
+                    : 'border-emerald-400/45 bg-emerald-500/12 text-emerald-200'
+                }`}
+              >
+                <span>{results?.status_message ?? activeJob?.status_message}</span>
+                <span className="text-[9px] opacity-80">
+                  {detections.length} boulders
+                </span>
+              </div>
+            )}
+
             {jobError && (
               <div className="rounded border border-[#d83933]/50 bg-[#2a1211] px-2.5 py-2 text-[11px] text-[#ffb4b0]">
                 {jobError}
@@ -806,7 +821,7 @@ export function TacticalDrawer({
                 <button
                   type="button"
                   onClick={onRunCollectiveScan}
-                  disabled={!selectedImage}
+                  disabled={jobIsRunning}
                   className="ms-btn-primary text-base lg:text-xs font-semibold lg:font-medium py-4 lg:py-2 rounded-xl lg:rounded-lg"
                 >
                   <Play className="w-5 h-5 lg:w-3.5 lg:h-3.5" />
