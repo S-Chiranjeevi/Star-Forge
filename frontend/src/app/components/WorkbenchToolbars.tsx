@@ -11,9 +11,10 @@ import {
 import type { ImageMetadata } from '../types/contracts';
 import type { MapLayerState } from '../../features/map/types';
 
-export type WorkbenchViewMode = '3d_orbit' | '3d_surface' | '2d_map' | 'rover_monitor';
+export type WorkbenchViewMode = 'solar_system' | '3d_orbit' | '3d_surface' | '2d_map' | 'rover_monitor';
 
 const VIEW_MODE_TABS: ReadonlyArray<{ id: WorkbenchViewMode; label: string }> = [
+  { id: 'solar_system', label: 'SOLAR SYSTEM' },
   { id: '2d_map', label: '2D HAZARD MAP' },
   { id: '3d_surface', label: '3D SURFACE' },
   { id: '3d_orbit', label: '3D ORBIT' },
@@ -148,13 +149,15 @@ export function TelemetrySceneBar({
             }`}
           >
             {isMobile
-              ? tab.id === '3d_orbit'
-                ? 'Orbit'
-                : tab.id === '3d_surface'
-                  ? '3D'
-                  : tab.id === '2d_map'
-                    ? '2D Map'
-                    : 'Rover'
+              ? tab.id === 'solar_system'
+                ? 'Solar'
+                : tab.id === '3d_orbit'
+                  ? 'Orbit'
+                  : tab.id === '3d_surface'
+                    ? '3D'
+                    : tab.id === '2d_map'
+                      ? '2D Map'
+                      : 'Rover'
               : tab.label}
           </button>
         ))}

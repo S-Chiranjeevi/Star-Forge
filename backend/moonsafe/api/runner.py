@@ -352,7 +352,6 @@ class JobRunner:
             if self._is_cancelled(job_id):
                 return
 
-            self.store.update_job(job_id, stage="geospatial")
             geo_opts = job["geo_options"]
             geo_cfg = GeoConfig(
                 size_method=geo_opts["size_method"],
@@ -369,7 +368,6 @@ class JobRunner:
                     details=georef_summary,
                 )
 
-            self.store.update_job(job_id, stage="risk_grid")
             include_advice = bool(job.get("include_landing_advice", True))
 
             def _compute_grid() -> dict[str, Any]:
@@ -402,13 +400,6 @@ class JobRunner:
                     risk_grid = risk_future.result()
                     if self._is_cancelled(job_id):
                         return
-                    self.store.update_job(
-                        job_id,
-                        stage="landing_consensus",
-                        detections=detections,
-                        risk_grid=risk_grid,
-                        georeferencing_summary=georef_summary,
-                    )
                     try:
                         landing_advice = advice_future.result(timeout=GEMINI_JOB_TIMEOUT_S)
                     except FuturesTimeoutError:

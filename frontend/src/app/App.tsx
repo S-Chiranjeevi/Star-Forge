@@ -6,7 +6,6 @@ import {
   ChevronDown,
   Download,
   Globe,
-  Map as MapIcon,
   MapPin,
   Mountain,
   Search,
@@ -30,8 +29,9 @@ import {
 import { ApiConfigModal } from './components/ApiConfigModal';
 import { CameraCaptureModal } from './components/CameraCaptureModal';
 import { CoverHeroPage } from './components/CoverHeroPage';
+import { SolarSystemBackdrop } from './components/SolarSystemBackdrop';
 import { TacticalDrawer, type HudTab, type InspectorSubTab } from './components/TacticalDrawer';
-import { TelemetrySceneBar } from './components/WorkbenchToolbars';
+import { TelemetrySceneBar, type WorkbenchViewMode } from './components/WorkbenchToolbars';
 import {
   buildClientFallbackLandingAdvice,
   computeDivertCorridors,
@@ -81,7 +81,7 @@ const RoverMonitorPanel = lazy(() =>
   import('../features/rover/RoverMonitorPanel').then((m) => ({ default: m.RoverMonitorPanel })),
 );
 
-type ViewMode = '3d_orbit' | '3d_surface' | '2d_map' | 'rover_monitor';
+type ViewMode = WorkbenchViewMode;
 
 interface StoredManifestTemplate {
   gsd_x_m_per_px: number | null;
@@ -92,7 +92,7 @@ interface StoredManifestTemplate {
   sourceName: string;
 }
 
-const MANIFEST_STORAGE_KEY = 'moonsafe.stored_manifest_v1';
+const MANIFEST_STORAGE_KEY = 'moonsafe.stored_manifest_v2';
 
 const DEFAULT_STORED_MANIFEST: StoredManifestTemplate = {
   gsd_x_m_per_px: 0.5,
@@ -117,10 +117,7 @@ function loadStoredManifest(): StoredManifestTemplate {
         typeof parsed.gsd_y_m_per_px === 'number' && parsed.gsd_y_m_per_px > 0
           ? parsed.gsd_y_m_per_px
           : 0.5,
-      coverage:
-        parsed.coverage === 'valid' || parsed.coverage === 'partial' || parsed.coverage === 'missing'
-          ? parsed.coverage
-          : 'valid',
+      coverage: parsed.coverage === 'partial' ? 'partial' : 'valid',
       coordinate_frame:
         parsed.coordinate_frame === 'lunar_local_m' ? 'lunar_local_m' : 'image_px',
       image_to_lunar: parsed.image_to_lunar ?? null,
@@ -211,55 +208,152 @@ function recalculateRiskGridWithBoxOverlap(
   const dets = detections.filter((d) => (d.confidence ?? 1) >= minConf);
   const gsd = image?.gsd_x_m_per_px && image.gsd_x_m_per_px > 0 ? image.gsd_x_m_per_px : 0.5;
   const cellSizeM = thresholds.cell_size_m || baseGrid.cell_size_m || 10;
-  const halfSpan =
-    baseGrid.coordinate_frame === 'lunar_local_m'
-      ? cellSizeM / 2
-      : Math.max(8, cellSizeM / gsd / 2);
+  const isLunarFrame = baseGrid.coordinate_frame === 'lunar_local_m';
+  const halfSpan = isLunarFrame ? cellSizeM / 2 : Math.max(8, cellSizeM / gsd / 2);
 
+  const hasValidDims = Boolean(image && image.width_px > 0 && image.height_px > 0);
+  const effectiveCoverage =
+    image?.coverage === 'partial'
+      ? 'partial'
+      : image?.coverage === 'valid' || hasValidDims
+        ? 'valid'
+        : 'missing';
   const sceneUnresolvable =
-    image?.coverage === 'missing' ||
-    image?.coverage === 'partial' ||
-    !(image?.gsd_x_m_per_px && image.gsd_x_m_per_px > 0);
+    effectiveCoverage === 'missing' || effectiveCoverage === 'partial' || !(gsd > 0);
 
-  const updatedCells = baseGrid.cells.map((cell) => {
-    const cellDets = dets.filter((d) => {
-      if (baseGrid.coordinate_frame === 'lunar_local_m') {
-        const halfRock = (d.estimated_size_m ?? 1.0) / 2 + 1.0;
-        return (
-          Math.abs(d.position.x - cell.x) <= halfSpan + halfRock &&
-          Math.abs(d.position.y - cell.y) <= halfSpan + halfRock
-        );
+  const cells = baseGrid.cells;
+  const cellCount = cells.length;
+  const innerCounts = new Int32Array(cellCount);
+  const innerMaxSize = new Float32Array(cellCount);
+  const outerHazardFlags = new Uint8Array(cellCount);
+
+  if (cellCount > 0 && dets.length > 0) {
+    // O(G) spatial index of cells by bucket size (~1 cell span) for O(N + G) overlap queries
+    const bucketSize = Math.max(1e-3, halfSpan * 2);
+    const cellBuckets = new Map<string, number[]>();
+    for (let ci = 0; ci < cellCount; ci += 1) {
+      const c = cells[ci];
+      const minBx = Math.floor((c.x - halfSpan) / bucketSize);
+      const maxBx = Math.floor((c.x + halfSpan) / bucketSize);
+      const minBy = Math.floor((c.y - halfSpan) / bucketSize);
+      const maxBy = Math.floor((c.y + halfSpan) / bucketSize);
+      for (let by = minBy; by <= maxBy; by += 1) {
+        for (let bx = minBx; bx <= maxBx; bx += 1) {
+          const key = `${bx}:${by}`;
+          let arr = cellBuckets.get(key);
+          if (!arr) {
+            arr = [];
+            cellBuckets.set(key, arr);
+          }
+          arr.push(ci);
+        }
       }
-      const [x1, y1, x2, y2] = d.bbox_px;
-      const padPx = 6;
-      return (
-        x2 + padPx >= cell.x - halfSpan &&
-        x1 - padPx <= cell.x + halfSpan &&
-        y2 + padPx >= cell.y - halfSpan &&
-        y1 - padPx <= cell.y + halfSpan
-      );
-    });
+    }
 
-    const count = cellDets.length;
-    const maxBoulderM = cellDets.reduce((acc, d) => {
+    const visitedInner = new Int32Array(cellCount);
+    const visitedOuter = new Int32Array(cellCount);
+
+    for (let di = 0; di < dets.length; di += 1) {
+      const d = dets[di];
       const sizeM =
         typeof d.estimated_size_m === 'number'
           ? d.estimated_size_m
           : Math.max(d.bbox_px[2] - d.bbox_px[0], d.bbox_px[3] - d.bbox_px[1]) * gsd;
-      return Math.max(acc, sizeM);
-    }, 0);
+      const stamp = di + 1;
+
+      const inPad = isLunarFrame ? (d.estimated_size_m ?? 1.0) / 2 + 1.0 : 6;
+      const inMinX = isLunarFrame ? d.position.x - inPad : d.bbox_px[0] - inPad;
+      const inMaxX = isLunarFrame ? d.position.x + inPad : d.bbox_px[2] + inPad;
+      const inMinY = isLunarFrame ? d.position.y - inPad : d.bbox_px[1] - inPad;
+      const inMaxY = isLunarFrame ? d.position.y + inPad : d.bbox_px[3] + inPad;
+
+      const bx0 = Math.floor(inMinX / bucketSize);
+      const bx1 = Math.floor(inMaxX / bucketSize);
+      const by0 = Math.floor(inMinY / bucketSize);
+      const by1 = Math.floor(inMaxY / bucketSize);
+
+      for (let by = by0; by <= by1; by += 1) {
+        for (let bx = bx0; bx <= bx1; bx += 1) {
+          const list = cellBuckets.get(`${bx}:${by}`);
+          if (!list) continue;
+          for (let li = 0; li < list.length; li += 1) {
+            const ci = list[li];
+            if (visitedInner[ci] === stamp) continue;
+            visitedInner[ci] = stamp;
+            const c = cells[ci];
+            if (
+              inMaxX >= c.x - halfSpan &&
+              inMinX <= c.x + halfSpan &&
+              inMaxY >= c.y - halfSpan &&
+              inMinY <= c.y + halfSpan
+            ) {
+              innerCounts[ci] += 1;
+              if (sizeM > innerMaxSize[ci]) innerMaxSize[ci] = sizeM;
+            }
+          }
+        }
+      }
+
+      if (sizeM >= thresholds.unsafe_boulder_size_m) {
+        const outPad = isLunarFrame ? (d.estimated_size_m ?? 1.0) / 2 + 3.0 : 14;
+        const outMinX = isLunarFrame ? d.position.x - outPad : d.bbox_px[0] - outPad;
+        const outMaxX = isLunarFrame ? d.position.x + outPad : d.bbox_px[2] + outPad;
+        const outMinY = isLunarFrame ? d.position.y - outPad : d.bbox_px[1] - outPad;
+        const outMaxY = isLunarFrame ? d.position.y + outPad : d.bbox_px[3] + outPad;
+
+        const obx0 = Math.floor(outMinX / bucketSize);
+        const obx1 = Math.floor(outMaxX / bucketSize);
+        const oby0 = Math.floor(outMinY / bucketSize);
+        const oby1 = Math.floor(outMaxY / bucketSize);
+
+        for (let by = oby0; by <= oby1; by += 1) {
+          for (let bx = obx0; bx <= obx1; bx += 1) {
+            const list = cellBuckets.get(`${bx}:${by}`);
+            if (!list) continue;
+            for (let li = 0; li < list.length; li += 1) {
+              const ci = list[li];
+              if (visitedOuter[ci] === stamp || outerHazardFlags[ci] === 1) continue;
+              visitedOuter[ci] = stamp;
+              const c = cells[ci];
+              if (
+                outMaxX >= c.x - halfSpan &&
+                outMinX <= c.x + halfSpan &&
+                outMaxY >= c.y - halfSpan &&
+                outMinY <= c.y + halfSpan
+              ) {
+                outerHazardFlags[ci] = 1;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const updatedCells = cells.map((cell, ci) => {
+    const count = innerCounts[ci];
+    const maxBoulderM = innerMaxSize[ci];
+    const inOuterHazardBuffer = outerHazardFlags[ci] === 1;
+
+    const effectiveCellCoverage =
+      effectiveCoverage === 'valid' ? Math.max(cell.coverage ?? 0, 1) : cell.coverage;
 
     let nextClass: RiskClass = 'safe';
-    if ((sceneUnresolvable && cell.class === 'uncertain') || cell.coverage < minValidCoverage) {
+    if ((sceneUnresolvable && cell.class === 'uncertain') || effectiveCellCoverage < minValidCoverage) {
       nextClass = 'uncertain';
     } else if (maxBoulderM >= thresholds.unsafe_boulder_size_m || count >= thresholds.unsafe_boulder_count) {
       nextClass = 'unsafe';
-    } else if (maxBoulderM >= thresholds.caution_boulder_size_m || count >= thresholds.caution_boulder_count) {
+    } else if (
+      maxBoulderM >= thresholds.caution_boulder_size_m ||
+      count >= thresholds.caution_boulder_count ||
+      inOuterHazardBuffer
+    ) {
       nextClass = 'caution';
     }
 
     return {
       ...cell,
+      coverage: effectiveCellCoverage,
       class: nextClass,
       boulder_count: count,
       max_size_m: count > 0 ? maxBoulderM : null,
@@ -565,7 +659,7 @@ export function App() {
         height_px: 600,
         gsd_x_m_per_px: gsd,
         gsd_y_m_per_px: gsd,
-        coverage: coverageInput,
+        coverage: coverageInput === 'partial' ? 'partial' : 'valid',
         coordinate_frame: 'image_px',
         image_to_lunar: null,
       };
@@ -679,7 +773,7 @@ export function App() {
         return true;
       } catch {
         pollFailureCountRef.current += 1;
-        if (pollFailureCountRef.current >= 2) {
+        if (pollFailureCountRef.current >= 1) {
           await fallbackActiveScene();
           return false;
         }
@@ -698,7 +792,7 @@ export function App() {
         if (cancelled) return;
         const more = await pollJobOnce(activeJob.job_id);
         if (!cancelled && more) schedule();
-      }, 400);
+      }, 250);
     };
     schedule();
     return () => {
@@ -1061,7 +1155,12 @@ export function App() {
       height_px: prepared.resizedHeight || 600,
       gsd_x_m_per_px: effectiveGsdX,
       gsd_y_m_per_px: effectiveGsdY,
-      coverage: coverageInput,
+      coverage:
+        (prepared.resizedWidth || 800) > 0 && (prepared.resizedHeight || 600) > 0
+          ? coverageInput === 'partial'
+            ? 'partial'
+            : 'valid'
+          : 'missing',
       coordinate_frame: storedManifest.coordinate_frame,
       image_to_lunar: storedManifest.image_to_lunar,
     };
@@ -1140,7 +1239,7 @@ export function App() {
           detection_options: {
             confidence_threshold: 0.3,
             tile_size: 512,
-            tile_overlap_ratio: 0.22,
+            tile_overlap_ratio: 0.15,
             merge_strategy: 'nms',
             slicing_backend: 'builtin',
           },
@@ -1222,7 +1321,7 @@ export function App() {
       const cov =
         parsed.coverage === 'valid' || parsed.coverage === 'partial' || parsed.coverage === 'missing'
           ? parsed.coverage
-          : storedManifest.coverage;
+          : 'valid';
       const frame =
         parsed.coordinate_frame === 'lunar_local_m' ? 'lunar_local_m' : 'image_px';
       const next: StoredManifestTemplate = {
@@ -1264,6 +1363,7 @@ export function App() {
       // Auto-attach a sidecar manifest from stored settings when none was manually picked,
       // and proportionally scale GSD / affine matrix if the raster was downscaled.
       let manifestToSend = pendingManifest;
+      const effectiveCov = coverageInput === 'partial' ? 'partial' : 'valid';
       if (manifestToSend && prepared.wasResized) {
         try {
           const parsedManifest = JSON.parse(await manifestToSend.text()) as Record<string, unknown>;
@@ -1295,7 +1395,7 @@ export function App() {
           source_image_id: sourceStem,
           gsd_x_m_per_px: effectiveGsdX,
           gsd_y_m_per_px: effectiveGsdY,
-          coverage: coverageInput,
+          coverage: effectiveCov,
           coordinate_frame: storedManifest.coordinate_frame,
           image_to_lunar: storedManifest.image_to_lunar,
         };
@@ -1312,7 +1412,7 @@ export function App() {
         sourceImageId: sourceStem,
         gsdXMPerPx: effectiveGsdX ? String(effectiveGsdX) : undefined,
         gsdYMPerPx: effectiveGsdY ? String(effectiveGsdY) : undefined,
-        coverage: coverageInput,
+        coverage: effectiveCov,
         overwrite: true,
         skipDownscale: true,
       });
@@ -1407,7 +1507,7 @@ export function App() {
 
       applyAdviceSelection(localFallback);
 
-      if (!jobId || !geminiStatus?.configured) {
+      if (!jobId || jobId.startsWith('client_') || !geminiStatus?.configured) {
         return;
       }
 
@@ -1828,6 +1928,22 @@ export function App() {
               viewMode !== 'rover_monitor' && railVisible ? 'lg:pl-[516px]' : ''
             }`}
           >
+          {viewMode === 'solar_system' && (
+            <SolarSystemBackdrop
+              interactive
+              showHud
+              hasActiveScene={Boolean(selectedImage)}
+              onEnterLunarScreening={() => {
+                if (selectedImage) {
+                  setViewMode('2d_map');
+                  setFitSignal((n) => n + 1);
+                } else {
+                  void handleRunCollectiveScan();
+                }
+              }}
+            />
+          )}
+
           {viewMode === '3d_orbit' && (
             <OrbitalMoonCanvas
               pins={orbitalPins}
@@ -1953,41 +2069,8 @@ export function App() {
           )}
 
           {viewMode === '2d_map' && !selectedImage && (
-            <div className="w-full h-full flex items-center justify-center p-4">
-              <div className="ms-panel max-w-md w-full p-6 lg:p-5 flex flex-col items-center text-center gap-4 lg:gap-3 shadow-xl rounded-2xl lg:rounded-xl">
-                <span className="w-16 h-16 lg:w-11 lg:h-11 rounded-2xl lg:rounded-xl bg-sky-500/15 border border-sky-400/35 flex items-center justify-center">
-                  <MapIcon className="w-8 h-8 lg:w-5 lg:h-5 text-sky-300" />
-                </span>
-                <div>
-                  <h3 className="text-xl lg:text-sm font-semibold text-white">Ready to Screen Lunar Terrain</h3>
-                  <p className="text-sm sm:text-base lg:text-xs text-slate-300 lg:text-slate-400 mt-1.5 lg:mt-1 leading-relaxed">
-                    Upload a lunar NAC image in the INPUT panel to detect boulders and map safe landing zones.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center justify-center gap-3 lg:gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleRunCollectiveScan()}
-                    className="ms-btn-primary text-base lg:text-xs font-semibold lg:font-medium px-6 py-3.5 lg:px-4 lg:py-2 rounded-xl lg:rounded-lg"
-                  >
-                    Run Sample Screening
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => rasterFileInputRef.current?.click()}
-                    className="ms-btn-secondary text-base lg:text-xs font-semibold lg:font-medium px-6 py-3.5 lg:px-4 lg:py-2 rounded-xl lg:rounded-lg"
-                  >
-                    Upload Image
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCameraOpen(true)}
-                    className="ms-btn-secondary text-base lg:text-xs font-medium px-6 py-3.5 lg:px-4 lg:py-2 rounded-xl lg:rounded-lg"
-                  >
-                    Use Camera
-                  </button>
-                </div>
-              </div>
+            <div className="relative w-full h-full min-h-[460px] overflow-hidden">
+              <SolarSystemBackdrop showHud />
             </div>
           )}
         </div>

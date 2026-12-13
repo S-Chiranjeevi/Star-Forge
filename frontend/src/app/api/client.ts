@@ -10,8 +10,37 @@ import type {
 
 const STORAGE_KEY = 'moonsafe_api_origin';
 const ENV_API_BASE_URL = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '') ?? '';
+const DEFAULT_API_TIMEOUT_MS = 2500;
 
 let detectedApiPrefix: '/api/v1' | '/api' | null = null;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit | undefined,
+  timeoutMs = DEFAULT_API_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const externalSignal = init?.signal;
+  if (externalSignal?.aborted) {
+    controller.abort(externalSignal.reason);
+  }
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timeoutId =
+    typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(new Error(`API request timed out (${timeoutMs}ms)`)), timeoutMs)
+      : null;
+
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    if (timeoutId !== null) window.clearTimeout(timeoutId);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+}
 
 function sanitizeOrigin(raw: string): string {
   return raw.trim().replace(/\/+(api(\/v1)?)?\/?$/i, '').replace(/\/+$/, '');
@@ -239,7 +268,11 @@ function extractErrorMessage(body: unknown, response: Response): string {
   return `API request failed (${response.status} ${response.statusText})`;
 }
 
-async function requestJsonWithFallback<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestJsonWithFallback<T>(
+  path: string,
+  init?: RequestInit,
+  timeoutMs = DEFAULT_API_TIMEOUT_MS,
+): Promise<T> {
   const order: Array<'/api/v1' | '/api'> =
     detectedApiPrefix === '/api' ? ['/api', '/api/v1'] : ['/api/v1', '/api'];
 
@@ -251,16 +284,18 @@ async function requestJsonWithFallback<T>(path: string, init?: RequestInit): Pro
 
     let response: Response;
     try {
-      response = await fetch(url, init);
+      response = await fetchWithTimeout(url, init, timeoutMs);
     } catch (err) {
       const origin = getConfiguredApiOrigin();
+      const timedOut = err instanceof Error && err.name === 'AbortError';
       const isLocalDev =
+        !timedOut &&
         !origin &&
         typeof window !== 'undefined' &&
         (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
       if (isLocalDev && prefix === '/api/v1') {
         try {
-          response = await fetch(`http://127.0.0.1:8000${prefix}${path}`, init);
+          response = await fetchWithTimeout(`http://127.0.0.1:8000${prefix}${path}`, init, timeoutMs);
         } catch {
           const detail = err instanceof Error ? err.message : 'Network error';
           throw new ApiError(
@@ -269,7 +304,11 @@ async function requestJsonWithFallback<T>(path: string, init?: RequestInit): Pro
           );
         }
       } else {
-        const detail = err instanceof Error ? err.message : 'Network error';
+        const detail = timedOut
+          ? `Request timed out after ${timeoutMs}ms`
+          : err instanceof Error
+            ? err.message
+            : 'Network error';
         const targetHint = origin || 'same-origin (/api/v1)';
         throw new ApiError(
           `Unable to reach MoonSafe API at ${targetHint} (${detail}). Connect a FastAPI backend URL in "API Setup" or set VITE_API_BASE_URL.`,
@@ -320,35 +359,49 @@ export async function testApiConnection(signal?: AbortSignal): Promise<ApiHealth
     { url: `${origin}/api/images`, prefix: '/api' },
   ];
 
-  for (const candidate of candidates) {
-    try {
-      const res = await fetch(candidate.url, { method: 'GET', signal });
-      const contentType = res.headers.get('content-type') ?? '';
-      if (res.ok && contentType.toLowerCase().includes('application/json')) {
-        const payload: unknown = await res.json().catch(() => null);
-        const isImageList =
-          Array.isArray(payload) ||
-          (payload !== null &&
-            typeof payload === 'object' &&
-            'images' in payload &&
-            Array.isArray((payload as { images?: unknown }).images));
-        if (!isImageList) continue;
-        detectedApiPrefix = candidate.prefix;
+  const probeController = new AbortController();
+  if (signal?.aborted) probeController.abort(signal.reason);
+  const onExternalAbort = () => probeController.abort(signal?.reason);
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timeoutId =
+    typeof window !== 'undefined'
+      ? window.setTimeout(() => probeController.abort(), DEFAULT_API_TIMEOUT_MS)
+      : null;
+
+  try {
+    for (const candidate of candidates) {
+      try {
+        const res = await fetch(candidate.url, { method: 'GET', signal: probeController.signal });
+        const contentType = res.headers.get('content-type') ?? '';
+        if (res.ok && contentType.toLowerCase().includes('application/json')) {
+          const payload: unknown = await res.json().catch(() => null);
+          const isImageList =
+            Array.isArray(payload) ||
+            (payload !== null &&
+              typeof payload === 'object' &&
+              'images' in payload &&
+              Array.isArray((payload as { images?: unknown }).images));
+          if (!isImageList) continue;
+          detectedApiPrefix = candidate.prefix;
+          return {
+            ok: true,
+            origin: origin || window.location.origin,
+            prefix: candidate.prefix,
+            message: `Connected (${candidate.prefix})`,
+          };
+        }
+      } catch {
         return {
-          ok: true,
+          ok: false,
           origin: origin || window.location.origin,
-          prefix: candidate.prefix,
-          message: `Connected (${candidate.prefix})`,
+          prefix: '/api/v1',
+          message: 'Could not reach backend within 2.5s (using instant client CV screening).',
         };
       }
-    } catch {
-      return {
-        ok: false,
-        origin: origin || window.location.origin,
-        prefix: '/api/v1',
-        message: 'Could not reach backend (check URL, HTTPS, or MOONSAFE_CORS_ORIGINS).',
-      };
     }
+  } finally {
+    if (timeoutId !== null) window.clearTimeout(timeoutId);
+    signal?.removeEventListener('abort', onExternalAbort);
   }
 
   return {
@@ -367,16 +420,36 @@ export function getImagePreviewUrl(imageId: string): string {
 }
 
 function normalizeImageMetadata(raw: Record<string, unknown>): ImageMetadata {
+  const widthPx = Number(raw.width_px ?? 0);
+  const heightPx = Number(raw.height_px ?? 0);
+  const hasValidDims =
+    Number.isFinite(widthPx) && widthPx > 0 && Number.isFinite(heightPx) && heightPx > 0;
+  const rawGsdX =
+    typeof raw.gsd_x_m_per_px === 'number' && raw.gsd_x_m_per_px > 0
+      ? raw.gsd_x_m_per_px
+      : hasValidDims
+        ? 0.5
+        : null;
+  const rawGsdY =
+    typeof raw.gsd_y_m_per_px === 'number' && raw.gsd_y_m_per_px > 0
+      ? raw.gsd_y_m_per_px
+      : rawGsdX;
+  const rawCoverage = raw.coverage as ImageMetadata['coverage'] | undefined;
+  const normalizedCoverage: ImageMetadata['coverage'] =
+    rawCoverage === 'partial'
+      ? 'partial'
+      : rawCoverage === 'valid' || hasValidDims
+        ? 'valid'
+        : 'missing';
+
   return {
     image_id: String(raw.image_id ?? ''),
     source_image_id: String(raw.source_image_id ?? raw.image_id ?? ''),
-    width_px: Number(raw.width_px ?? 0),
-    height_px: Number(raw.height_px ?? 0),
-    gsd_x_m_per_px:
-      typeof raw.gsd_x_m_per_px === 'number' ? raw.gsd_x_m_per_px : null,
-    gsd_y_m_per_px:
-      typeof raw.gsd_y_m_per_px === 'number' ? raw.gsd_y_m_per_px : null,
-    coverage: (raw.coverage as ImageMetadata['coverage']) ?? 'missing',
+    width_px: widthPx,
+    height_px: heightPx,
+    gsd_x_m_per_px: rawGsdX,
+    gsd_y_m_per_px: rawGsdY,
+    coverage: normalizedCoverage,
     coordinate_frame:
       (raw.coordinate_frame as ImageMetadata['coordinate_frame']) ?? 'image_px',
     image_to_lunar:
@@ -562,20 +635,15 @@ export async function getJobStatus(
   jobId: string,
   signal?: AbortSignal,
 ): Promise<JobStatusResponse> {
-  const controller = signal ? null : new AbortController();
-  const timeoutId = controller ? window.setTimeout(() => controller.abort(), 12000) : null;
-  try {
-    const raw = await requestJsonWithFallback<Record<string, unknown>>(
-      `/jobs/${encodeURIComponent(jobId)}`,
-      {
-        method: 'GET',
-        signal: signal ?? controller?.signal,
-      },
-    );
-    return normalizeJobStatus(raw, jobId);
-  } finally {
-    if (timeoutId !== null) window.clearTimeout(timeoutId);
-  }
+  const raw = await requestJsonWithFallback<Record<string, unknown>>(
+    `/jobs/${encodeURIComponent(jobId)}`,
+    {
+      method: 'GET',
+      signal,
+    },
+    DEFAULT_API_TIMEOUT_MS,
+  );
+  return normalizeJobStatus(raw, jobId);
 }
 
 export async function cancelJob(

@@ -169,7 +169,14 @@ export function ImageIngestPanel({
               manifestDefaults.gsd_y_m_per_px > 0
             ? manifestDefaults.gsd_y_m_per_px
             : null;
-      const resolvedCoverage = (coverage || manifestDefaults.coverage || 'missing') as CoverageState;
+      const hasValidDims = dims.width > 0 && dims.height > 0;
+      const resolvedCoverage = (
+        coverage === 'partial'
+          ? 'partial'
+          : coverage === 'valid' || hasValidDims
+            ? 'valid'
+            : manifestDefaults.coverage || 'missing'
+      ) as CoverageState;
       const id = `local_${Date.now().toString(36)}`;
       const srcId = (customSourceId || sourceImageId).trim() || file.name.replace(/\.[^.]+$/, '');
       const meta: ImageMetadata = {
@@ -259,11 +266,11 @@ export function ImageIngestPanel({
       const response = await uploadImage({
         file: sampleFile,
         sourceImageId: normalizedId,
-        coverage: 'missing',
+        coverage: 'valid',
       });
       onUploaded(response);
       setSuccessNotice(
-        `${normalizedId} added (${response.metadata.width_px} × ${response.metadata.height_px} px). Coverage is marked missing, so physical risk cells remain uncertain.`,
+        `${normalizedId} added (${response.metadata.width_px} × ${response.metadata.height_px} px, coverage ${response.metadata.coverage}).`,
       );
       setSampleFile(null);
       if (sampleInputRef.current) sampleInputRef.current.value = '';

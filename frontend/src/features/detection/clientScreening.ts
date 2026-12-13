@@ -256,7 +256,8 @@ export function detectBouldersFromRgba(
 }
 
 /**
- * Build a full RiskGrid from detections using bounding-box overlap with safety buffer.
+ * Build a full RiskGrid from detections using O(N + G) spatial grid bucketing
+ * with inner bounding-box overlap and an outer safety buffer ring.
  */
 export function buildClientRiskGrid(
   imageMetadata: ImageMetadata,
@@ -276,39 +277,84 @@ export function buildClientRiskGrid(
     imageMetadata.gsd_x_m_per_px && imageMetadata.gsd_x_m_per_px > 0
       ? imageMetadata.gsd_x_m_per_px
       : 0.5;
+  const hasValidDims = imageMetadata.width_px > 0 && imageMetadata.height_px > 0;
+  const effectiveCoverage =
+    imageMetadata.coverage === 'partial'
+      ? 'partial'
+      : imageMetadata.coverage === 'valid' || hasValidDims
+        ? 'valid'
+        : 'missing';
   const cellPx = Math.max(16, cellSizeM / gsd);
   const cols = Math.max(4, Math.min(48, Math.round(imageMetadata.width_px / cellPx)));
   const rows = Math.max(4, Math.min(48, Math.round(imageMetadata.height_px / cellPx)));
   const stepX = imageMetadata.width_px / cols;
   const stepY = imageMetadata.height_px / rows;
   const padPx = 6;
+  const outerPadPx = 14;
 
   const validDets = detections.filter((d) => d.confidence >= minConf);
-  const sceneUncertain =
-    imageMetadata.coverage !== 'valid' || !(imageMetadata.gsd_x_m_per_px && imageMetadata.gsd_x_m_per_px > 0);
+  const sceneUncertain = effectiveCoverage !== 'valid' || !(gsd > 0);
 
-  const cells: RiskCell[] = [];
+  const detSizeM = (d: Detection): number =>
+    typeof d.estimated_size_m === 'number'
+      ? d.estimated_size_m
+      : Math.max(d.bbox_px[2] - d.bbox_px[0], d.bbox_px[3] - d.bbox_px[1]) * gsd;
+
+  const totalCells = rows * cols;
+  const innerCounts = new Int32Array(totalCells);
+  const innerMaxSize = new Float32Array(totalCells);
+  const outerHazardFlags = new Uint8Array(totalCells);
+
+  // O(N) spatial scatter into cell buckets (zero per-cell detection scans)
+  for (let di = 0; di < validDets.length; di += 1) {
+    const d = validDets[di];
+    const [bx1, by1, bx2, by2] = d.bbox_px;
+    const sizeM = detSizeM(d);
+
+    const ix0 = Math.max(0, Math.floor((bx1 - padPx) / stepX));
+    const ix1 = Math.min(cols - 1, Math.floor((bx2 + padPx) / stepX));
+    const iy0 = Math.max(0, Math.floor((by1 - padPx) / stepY));
+    const iy1 = Math.min(rows - 1, Math.floor((by2 + padPx) / stepY));
+
+    for (let iy = iy0; iy <= iy1; iy += 1) {
+      const rowOffset = iy * cols;
+      for (let ix = ix0; ix <= ix1; ix += 1) {
+        const idx = rowOffset + ix;
+        innerCounts[idx] += 1;
+        if (sizeM > innerMaxSize[idx]) innerMaxSize[idx] = sizeM;
+      }
+    }
+
+    if (sizeM >= unsafeSizeM) {
+      const ox0 = Math.max(0, Math.floor((bx1 - outerPadPx) / stepX));
+      const ox1 = Math.min(cols - 1, Math.floor((bx2 + outerPadPx) / stepX));
+      const oy0 = Math.max(0, Math.floor((by1 - outerPadPx) / stepY));
+      const oy1 = Math.min(rows - 1, Math.floor((by2 + outerPadPx) / stepY));
+      for (let iy = oy0; iy <= oy1; iy += 1) {
+        const rowOffset = iy * cols;
+        for (let ix = ox0; ix <= ox1; ix += 1) {
+          outerHazardFlags[rowOffset + ix] = 1;
+        }
+      }
+    }
+  }
+
+  // O(G) cell classification pass
+  const cells: RiskCell[] = new Array(totalCells);
   for (let iy = 0; iy < rows; iy += 1) {
     const y0 = iy * stepY;
     const y1 = (iy + 1) * stepY;
     const cy = (y0 + y1) / 2;
+    const rowOffset = iy * cols;
     for (let ix = 0; ix < cols; ix += 1) {
       const x0 = ix * stepX;
       const x1 = (ix + 1) * stepX;
       const cx = (x0 + x1) / 2;
+      const idx = rowOffset + ix;
 
-      const overlapping = validDets.filter((d) => {
-        const [bx1, by1, bx2, by2] = d.bbox_px;
-        return bx2 + padPx >= x0 && bx1 - padPx <= x1 && by2 + padPx >= y0 && by1 - padPx <= y1;
-      });
-      const count = overlapping.length;
-      const maxSizeM = overlapping.reduce((acc, d) => {
-        const s =
-          typeof d.estimated_size_m === 'number'
-            ? d.estimated_size_m
-            : Math.max(d.bbox_px[2] - d.bbox_px[0], d.bbox_px[3] - d.bbox_px[1]) * gsd;
-        return Math.max(acc, s);
-      }, 0);
+      const count = innerCounts[idx];
+      const maxSizeM = innerMaxSize[idx];
+      const inOuterHazardBuffer = outerHazardFlags[idx] === 1;
 
       let cls: RiskClass = 'safe';
       const reasons: string[] = [];
@@ -318,12 +364,18 @@ export function buildClientRiskGrid(
       } else if (maxSizeM >= unsafeSizeM || count >= unsafeCount) {
         cls = 'unsafe';
         reasons.push(maxSizeM >= unsafeSizeM ? 'unsafe_boulder_size' : 'unsafe_boulder_density');
-      } else if (maxSizeM >= cautionSizeM || count >= cautionCount) {
+      } else if (maxSizeM >= cautionSizeM || count >= cautionCount || inOuterHazardBuffer) {
         cls = 'caution';
-        reasons.push(maxSizeM >= cautionSizeM ? 'caution_boulder_size' : 'caution_boulder_density');
+        reasons.push(
+          maxSizeM >= cautionSizeM
+            ? 'caution_boulder_size'
+            : count >= cautionCount
+              ? 'caution_boulder_density'
+              : 'outer_boulder_buffer_ring',
+        );
       }
 
-      cells.push({
+      cells[idx] = {
         cell_id: `cell_${ix}_${iy}`,
         x: Number(cx.toFixed(2)),
         y: Number(cy.toFixed(2)),
@@ -333,7 +385,7 @@ export function buildClientRiskGrid(
         max_size_m: count > 0 ? Number(maxSizeM.toFixed(2)) : null,
         coverage: 1,
         reason_codes: reasons,
-      } as RiskCell & { bounds: [number, number, number, number] });
+      } as RiskCell & { bounds: [number, number, number, number] };
     }
   }
 
@@ -468,7 +520,7 @@ export function renderSampleRegionDataUrl(regionId: string, width = 800, height 
 
 async function loadImagePixelsViaCanvas(
   url: string,
-  maxEdge = 1000,
+  maxEdge = 640,
 ): Promise<{ rgba: Uint8ClampedArray; width: number; height: number } | null> {
   if (typeof document === 'undefined' || !url) return null;
   return new Promise((resolve) => {
@@ -528,24 +580,41 @@ export async function runClientSideScreening({
   confidenceThreshold = 0.3,
   statusMessage = 'Client CV Screening Complete',
 }: RunClientSideScreeningInput): Promise<JobResultsResponse> {
-  const loaded = previewUrl ? await loadImagePixelsViaCanvas(previewUrl, 1000) : null;
-  const rgba = loaded?.rgba ?? generateSampleLunarRgba(regionId, 800, 600);
-  const bufW = loaded?.width ?? 800;
-  const bufH = loaded?.height ?? 600;
+  const loaded = previewUrl ? await loadImagePixelsViaCanvas(previewUrl, 640) : null;
+  const targetW = imageMetadata.width_px > 0 ? imageMetadata.width_px : 800;
+  const targetH = imageMetadata.height_px > 0 ? imageMetadata.height_px : 600;
+  const fallbackScale = Math.min(1, 640 / Math.max(targetW, targetH));
+  const fallbackW = Math.max(64, Math.round(targetW * fallbackScale));
+  const fallbackH = Math.max(64, Math.round(targetH * fallbackScale));
+  const rgba = loaded?.rgba ?? generateSampleLunarRgba(regionId, fallbackW, fallbackH);
+  const bufW = loaded?.width ?? fallbackW;
+  const bufH = loaded?.height ?? fallbackH;
   const gsd =
     imageMetadata.gsd_x_m_per_px && imageMetadata.gsd_x_m_per_px > 0
       ? imageMetadata.gsd_x_m_per_px
       : 0.5;
+  const hasValidDims = imageMetadata.width_px > 0 && imageMetadata.height_px > 0;
+  const normalizedMeta: ImageMetadata = {
+    ...imageMetadata,
+    gsd_x_m_per_px: imageMetadata.gsd_x_m_per_px && imageMetadata.gsd_x_m_per_px > 0 ? imageMetadata.gsd_x_m_per_px : gsd,
+    gsd_y_m_per_px: imageMetadata.gsd_y_m_per_px && imageMetadata.gsd_y_m_per_px > 0 ? imageMetadata.gsd_y_m_per_px : gsd,
+    coverage:
+      imageMetadata.coverage === 'partial'
+        ? 'partial'
+        : imageMetadata.coverage === 'valid' || hasValidDims
+          ? 'valid'
+          : 'missing',
+  };
 
   const detections = detectBouldersFromRgba(rgba, bufW, bufH, {
-    imageId: imageMetadata.image_id,
-    targetWidthPx: imageMetadata.width_px,
-    targetHeightPx: imageMetadata.height_px,
+    imageId: normalizedMeta.image_id,
+    targetWidthPx: normalizedMeta.width_px,
+    targetHeightPx: normalizedMeta.height_px,
     gsdMPerPx: gsd,
     confidenceThreshold,
   });
 
-  const riskGrid = buildClientRiskGrid(imageMetadata, detections, profile, thresholds);
+  const riskGrid = buildClientRiskGrid(normalizedMeta, detections, profile, thresholds);
 
   return {
     job_id: `client_${imageMetadata.image_id}_${Date.now()}`,

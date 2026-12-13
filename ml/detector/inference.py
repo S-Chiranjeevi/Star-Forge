@@ -319,13 +319,13 @@ class _UltralyticsTilePredictor:
         tiles_rgb: Sequence[np.ndarray],
         config: DetectorConfig,
         *,
-        chunk_size: int | None = None,
+        chunk_size: int | None = 8,
     ) -> list[list[dict[str, Any]]]:
-        """Run batched tile prediction in a single forward pass with per-tile shape fallback."""
+        """Run batched tile prediction (batch=8) in a single forward pass with per-tile shape fallback."""
         if not tiles_rgb:
             return []
         model = self._load()
-        step = len(tiles_rgb) if chunk_size is None or chunk_size <= 0 else chunk_size
+        step = len(tiles_rgb) if chunk_size is None or chunk_size <= 0 else min(8, chunk_size)
         all_preds: list[list[dict[str, Any]]] = []
         with _inference_context():
             for start in range(0, len(tiles_rgb), step):
@@ -333,7 +333,7 @@ class _UltralyticsTilePredictor:
                 try:
                     results = model.predict(
                         source=batch,
-                        **self._predict_kwargs(config, batch_size=len(batch)),
+                        **self._predict_kwargs(config, batch_size=min(8, len(batch))),
                     )
                     if len(results) != len(batch):
                         raise ValueError("Batch prediction result count mismatch")
@@ -521,7 +521,7 @@ class BoulderDetector:
             tile_detections: list[dict[str, Any]] = []
             tile_crops = [rgb[win.y0 : win.y1, win.x0 : win.x1] for win in windows]
             if hasattr(predictor, "predict_batch"):
-                batch_preds = predictor.predict_batch(tile_crops, self.config)
+                batch_preds = predictor.predict_batch(tile_crops, self.config, chunk_size=8)
             else:
                 batch_preds = [predictor(tile_crop, self.config) for tile_crop in tile_crops]
 
@@ -621,8 +621,8 @@ def warmup_model(weights_path: str | Path) -> bool:
     predictor = _UltralyticsTilePredictor(path)
     model = predictor._load()
     try:
-        dummy = np.zeros((640, 640, 3), dtype=np.uint8)
-        model.predict(source=dummy, imgsz=800, conf=0.5, verbose=False, device="cpu")
+        dummy = np.zeros((512, 512, 3), dtype=np.uint8)
+        model.predict(source=dummy, imgsz=512, conf=0.5, verbose=False, device="cpu")
     except Exception:
         pass
     return True
@@ -674,14 +674,14 @@ def detect_boulders(
     if opts.get("confidence_threshold") is None:
         calibrated = resolve_calibrated_confidence_threshold(opts.get("weights_path"))
         opts["confidence_threshold"] = calibrated if calibrated is not None else 0.25
-    image_size = int(opts.setdefault("image_size", 640))
+    image_size = int(opts.setdefault("image_size", 512))
     opts["tile_size"] = _adaptive_tile_size(opts.get("tile_size", 512), image_size)
-    opts.setdefault("tile_overlap_ratio", 0.22)
+    opts.setdefault("tile_overlap_ratio", 0.18)
     opts.setdefault("iou_threshold", 0.45)
     opts.setdefault("merge_iou_threshold", 0.45)
     opts.setdefault("merge_strategy", "nms")
     opts.setdefault("slicing_backend", "builtin")
-    opts.setdefault("max_inference_dim", _MAX_INFERENCE_EDGE_PX)
+    opts.setdefault("max_inference_dim", 1024)
     config = DetectorConfig(**opts)
     detector = BoulderDetector(config)
     return detector.detect(image_path, image_metadata=image_metadata)
