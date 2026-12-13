@@ -92,7 +92,7 @@ interface StoredManifestTemplate {
   sourceName: string;
 }
 
-const MANIFEST_STORAGE_KEY = 'moonsafe.stored_manifest_v1';
+const MANIFEST_STORAGE_KEY = 'moonsafe.stored_manifest_v2';
 
 const DEFAULT_STORED_MANIFEST: StoredManifestTemplate = {
   gsd_x_m_per_px: 0.5,
@@ -1222,7 +1222,7 @@ export function App() {
       const cov =
         parsed.coverage === 'valid' || parsed.coverage === 'partial' || parsed.coverage === 'missing'
           ? parsed.coverage
-          : storedManifest.coverage;
+          : 'valid';
       const frame =
         parsed.coordinate_frame === 'lunar_local_m' ? 'lunar_local_m' : 'image_px';
       const next: StoredManifestTemplate = {
