@@ -48,6 +48,8 @@ class ThresholdOverrides(BaseModel):
     unsafe_boulder_size_m: float | None = Field(default=None, gt=0)
     caution_boulder_count: int | None = Field(default=None, ge=0)
     unsafe_boulder_count: int | None = Field(default=None, ge=0)
+    caution_density_per_100m2: float | None = Field(default=None, ge=0)
+    unsafe_density_per_100m2: float | None = Field(default=None, ge=0)
     min_valid_coverage: float | None = Field(default=None, ge=0.0, le=1.0)
     min_detection_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
 
@@ -78,7 +80,9 @@ class CreateJobRequest(BaseModel):
     model_localization_error_px: float | tuple[float, float] | None = None
     require_georeferencing: bool = False
     detection_options: dict[str, Any] = Field(default_factory=dict)
-    include_landing_advice: bool = True
+    # Keep image screening on the local model by default; Gemini is an explicit,
+    # separately invoked terrain-review step so routine scans consume no API quota.
+    include_landing_advice: bool = False
     landing_options: LandingAdvisoryRequest = Field(default_factory=LandingAdvisoryRequest)
 
 
@@ -153,6 +157,16 @@ def resolve_threshold_config(
     if config["caution_boulder_count"] > config["unsafe_boulder_count"]:
         raise InvalidThresholdConfigError(
             "caution_boulder_count cannot exceed unsafe_boulder_count"
+        )
+    caution_density = config.get("caution_density_per_100m2")
+    unsafe_density = config.get("unsafe_density_per_100m2")
+    if (caution_density is None) != (unsafe_density is None):
+        raise InvalidThresholdConfigError(
+            "Both density thresholds must be provided together"
+        )
+    if caution_density is not None and caution_density > unsafe_density:
+        raise InvalidThresholdConfigError(
+            "caution_density_per_100m2 cannot exceed unsafe_density_per_100m2"
         )
 
     config["cell_size_units"] = "m"

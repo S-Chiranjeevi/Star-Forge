@@ -99,8 +99,9 @@ export function LandingAdvisorPanel({
       </div>
 
       <p className="text-[11px] text-[#a8a498] leading-relaxed">
-        YOLOv8n + RiskGrid proposes top boulder-free zones; Gemini Vision inspects crater rims,
-        slopes, and shadows. Both hold mutual safety veto power.
+        YOLOv8n + RiskGrid proposes top boulder-clear zones; Gemini reviews image cues such as
+        crater rims and shadowed walls. It does not calculate slope angles; treat both votes as
+        screening guidance. Either model can veto a candidate.
       </p>
 
       <form onSubmit={handleSubmit} className="ms-well p-3 flex flex-col gap-2.5">

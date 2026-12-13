@@ -42,6 +42,7 @@ export interface RiskCell {
   boulder_count: number;
   max_size_m: number | null;
   coverage: number;
+  density_per_100m2?: number | null;
   reason_codes: string[];
 }
 
@@ -60,6 +61,8 @@ export interface ThresholdConfig {
   unsafe_boulder_size_m: number;
   caution_boulder_count: number;
   unsafe_boulder_count: number;
+  caution_density_per_100m2?: number;
+  unsafe_density_per_100m2?: number;
   min_confidence: number;
   min_cell_coverage: number;
   require_lunar_transform_for_safe: boolean;
@@ -114,6 +117,7 @@ export interface JobCreateRequest {
   thresholds?: ThresholdConfig;
   confidence_threshold?: number;
   size_method?: SizeMethod;
+  model_localization_error_px?: number;
   require_georeferencing?: boolean;
   detection_options?: DetectionOptions;
   include_landing_advice?: boolean;

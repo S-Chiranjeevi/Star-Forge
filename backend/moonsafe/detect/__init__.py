@@ -44,8 +44,8 @@ def detect_boulders(
     if config_options.get("confidence_threshold") is None:
         calibrated = resolve_calibrated_confidence_threshold(weights_path)
         config_options["confidence_threshold"] = calibrated if calibrated is not None else 0.30
-    image_size = int(config_options.setdefault("image_size", 640))
-    requested_tile = config_options.get("tile_size", 512)
+    image_size = int(config_options.setdefault("image_size", 800))
+    requested_tile = config_options.get("tile_size", 640)
     config_options["tile_size"] = _adaptive_tile_size(requested_tile, image_size)
     config_options.setdefault("tile_overlap_ratio", 0.22)
     config_options.setdefault("iou_threshold", 0.45)
